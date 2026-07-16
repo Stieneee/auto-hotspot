@@ -37,8 +37,9 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Hotspot", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Leave SSID blank to toggle your phone's existing hotspot. " +
-                    "Set a custom SSID/password only if you want the app to run its own access point.",
+                "The app toggles your phone's existing hotspot (no SSID/password needed). " +
+                    "These fields are an optional fallback: they're only used if this device " +
+                    "won't let the app toggle the saved hotspot directly.",
                 style = MaterialTheme.typography.bodySmall,
             )
             var ssid by remember(ui.settings.hotspotSsid) { mutableStateOf(ui.settings.hotspotSsid) }

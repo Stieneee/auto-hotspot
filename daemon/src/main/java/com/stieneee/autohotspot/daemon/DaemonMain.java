@@ -227,7 +227,10 @@ public final class DaemonMain {
                     "startTethering", requestCls, Executor.class, cbCls);
             start.invoke(tm, request, executor, callback);
 
-            boolean signalled = latch.await(6, TimeUnit.SECONDS);
+            // Keep this below the client's socket read timeout (3000 ms) so a
+            // timeout reply is actually delivered (and the start-softap fallback
+            // can fire) instead of the client giving up first.
+            boolean signalled = latch.await(2500, TimeUnit.MILLISECONDS);
             if (!signalled) {
                 return "ERR_UNSUPPORTED start timeout";
             }
