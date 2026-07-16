@@ -7,7 +7,10 @@ android {
     namespace = "com.stieneee.autohotspot"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.stieneee.autohotspot"
+        // App identity under the owner's domain (auto-hotspot.stiene.dev → reverse-domain).
+        // The internal Kotlin namespace stays com.stieneee.autohotspot; only the installed
+        // package id changes. The daemon class name is unaffected (separate module namespace).
+        applicationId = "dev.stiene.autohotspot"
         minSdk = 30
         targetSdk = 36
         versionCode = 1
