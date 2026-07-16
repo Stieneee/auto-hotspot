@@ -2,6 +2,7 @@ package com.stieneee.autohotspot.ui
 
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -41,16 +42,31 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Hotspot", style = MaterialTheme.typography.titleMedium)
             Text(
-                "The app toggles your phone's existing hotspot (no SSID/password needed). " +
-                    "These fields are an optional fallback: they're only used if this device " +
-                    "won't let the app toggle the saved hotspot directly.",
+                "The app toggles your phone's existing hotspot — no SSID or password needed.",
                 style = MaterialTheme.typography.bodySmall,
             )
-            var ssid by remember(ui.settings.hotspotSsid) { mutableStateOf(ui.settings.hotspotSsid) }
-            var pass by remember(ui.settings.hotspotPassword) { mutableStateOf(ui.settings.hotspotPassword) }
-            OutlinedTextField(ssid, { ssid = it }, label = { Text("SSID") })
-            OutlinedTextField(pass, { pass = it }, label = { Text("Password (blank = open)") })
-            Button(onClick = { vm.setHotspot(ssid, pass, ui.settings.hotspotBand) }) { Text("Save hotspot") }
+            // The SSID/password fields are only a per-device fallback, so keep them collapsed.
+            var showFallback by remember { mutableStateOf(false) }
+            Row(
+                Modifier.fillMaxWidth().clickable { showFallback = !showFallback },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Custom hotspot fallback", Modifier.weight(1f))
+                Text(if (showFallback) "▾" else "▸", style = MaterialTheme.typography.titleMedium)
+            }
+            if (showFallback) {
+                Text(
+                    "Only used if this device won't let the app toggle the saved hotspot directly.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                var ssid by remember(ui.settings.hotspotSsid) { mutableStateOf(ui.settings.hotspotSsid) }
+                var pass by remember(ui.settings.hotspotPassword) { mutableStateOf(ui.settings.hotspotPassword) }
+                OutlinedTextField(ssid, { ssid = it }, label = { Text("SSID") })
+                OutlinedTextField(pass, { pass = it }, label = { Text("Password (blank = open)") })
+                Button(onClick = { vm.setHotspot(ssid, pass, ui.settings.hotspotBand) }) {
+                    Text("Save hotspot")
+                }
+            }
         } }
 
         // --- Off delay ---
@@ -75,13 +91,38 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
             Switch(ui.settings.chargerTriggerEnabled, onCheckedChange = vm::setCharger)
         } }
 
-        // --- Bluetooth devices ---
+        // --- Bluetooth devices (collapsible) ---
         Card { Column(Modifier.padding(12.dp)) {
-            Text("Car Bluetooth devices", style = MaterialTheme.typography.titleMedium)
-            for ((name, mac) in bondedDevices(ctx)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(mac in ui.settings.carDeviceMacs, onCheckedChange = { vm.toggleDevice(mac) })
-                    Text("$name ($mac)")
+            var expanded by remember { mutableStateOf(false) }
+            val selectedCount = ui.settings.carDeviceMacs.size
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Car Bluetooth devices", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (selectedCount == 0) "None selected" else "$selectedCount selected",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text(if (expanded) "▾" else "▸", style = MaterialTheme.typography.titleMedium)
+            }
+            if (expanded) {
+                Spacer(Modifier.height(8.dp))
+                val devices = bondedDevices(ctx)
+                if (devices.isEmpty()) {
+                    Text("No paired Bluetooth devices found.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    for ((name, mac) in devices) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                mac in ui.settings.carDeviceMacs,
+                                onCheckedChange = { vm.toggleDevice(mac) },
+                            )
+                            Text("$name ($mac)")
+                        }
+                    }
                 }
             }
         } }
