@@ -8,7 +8,13 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 
 public final class DaemonMain {
@@ -69,6 +75,10 @@ public final class DaemonMain {
                 } else {
                     response = start(p[1], p[2], p[3], p[4]);
                 }
+            } else if (line.equals("START_SAVED")) {
+                response = startSaved();
+            } else if (line.equals("STOP_SAVED")) {
+                response = stopSaved();
             } else if (line.equals("STOP")) {
                 response = failed(exec(new String[]{"cmd", "wifi", "stop-softap"}))
                         ? "ERR stop" : "OK";
@@ -112,6 +122,150 @@ public final class DaemonMain {
         }
         String r = exec(cmd);
         return failed(r) ? "ERR " + firstLine(r.trim()) : "OK";
+    }
+
+    // ----- Saved-config (Settings-configured) hotspot via TetheringManager reflection -----
+    //
+    // The daemon has NO app Context and the public android.jar does not expose
+    // TetheringManager, so everything below is done reflectively against a synthesized
+    // system Context (Shizuku-style). ANY failure => ERR_UNSUPPORTED, which is the signal
+    // for the client to fall back to the `cmd wifi start-softap` path. We never throw out
+    // of here; handle() always writes exactly one newline-terminated reply.
+
+    private static final int TETHERING_WIFI = 0;
+
+    // Cached synthesized system Context. `systemContextTried` distinguishes
+    // "not attempted yet" from "attempted and failed (null)".
+    private static Object systemContext;
+    private static boolean systemContextTried;
+
+    private static synchronized Object systemContext() {
+        if (systemContextTried) {
+            return systemContext;
+        }
+        systemContextTried = true;
+        try {
+            Class<?> looperCls = Class.forName("android.os.Looper");
+            Object mainLooper = looperCls.getMethod("getMainLooper").invoke(null);
+            if (mainLooper == null) {
+                looperCls.getMethod("prepareMainLooper").invoke(null);
+            }
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            Object at = atCls.getMethod("systemMain").invoke(null);
+            systemContext = at.getClass().getMethod("getSystemContext").invoke(at);
+        } catch (Throwable t) {
+            systemContext = null;
+        }
+        return systemContext;
+    }
+
+    // Resolve the TetheringManager (Context.TETHERING_SERVICE == "tethering").
+    private static Object tetheringManager(Object ctx) throws Exception {
+        return ctx.getClass().getMethod("getSystemService", String.class).invoke(ctx, "tethering");
+    }
+
+    private static String startSaved() {
+        try {
+            Object ctx = systemContext();
+            if (ctx == null) {
+                return "ERR_UNSUPPORTED no system context";
+            }
+            Object tm = tetheringManager(ctx);
+            if (tm == null) {
+                return "ERR_UNSUPPORTED no tethering service";
+            }
+
+            // Build TetheringRequest via android.net.TetheringManager$TetheringRequest$Builder(int).
+            Class<?> builderCls =
+                    Class.forName("android.net.TetheringManager$TetheringRequest$Builder");
+            Object builder = builderCls.getConstructor(int.class).newInstance(TETHERING_WIFI);
+            Object request = builderCls.getMethod("build").invoke(builder);
+            Class<?> requestCls = request.getClass(); // android.net.TetheringManager$TetheringRequest
+
+            // StartTetheringCallback proxy -> latch + captured result.
+            final Class<?> cbCls =
+                    Class.forName("android.net.TetheringManager$StartTetheringCallback");
+            final CountDownLatch latch = new CountDownLatch(1);
+            final boolean[] started = {false};
+            final int[] failCode = {Integer.MIN_VALUE};
+            Object callback = Proxy.newProxyInstance(
+                    cbCls.getClassLoader(),
+                    new Class<?>[]{cbCls},
+                    new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] a) {
+                            String name = method.getName();
+                            if ("onTetheringStarted".equals(name)) {
+                                started[0] = true;
+                                latch.countDown();
+                            } else if ("onTetheringFailed".equals(name)) {
+                                if (a != null && a.length > 0 && a[0] instanceof Integer) {
+                                    failCode[0] = (Integer) a[0];
+                                }
+                                latch.countDown();
+                            } else if ("hashCode".equals(name)) {
+                                return System.identityHashCode(proxy);
+                            } else if ("equals".equals(name)) {
+                                return proxy == (a == null ? null : a[0]);
+                            } else if ("toString".equals(name)) {
+                                return "StartTetheringCallbackProxy";
+                            }
+                            return null;
+                        }
+                    });
+
+            // Direct executor: run the callback inline on the invoking thread.
+            Executor executor = new Executor() {
+                @Override
+                public void execute(Runnable r) {
+                    r.run();
+                }
+            };
+
+            // startTethering(TetheringRequest, Executor, StartTetheringCallback).
+            Method start = tm.getClass().getMethod(
+                    "startTethering", requestCls, Executor.class, cbCls);
+            start.invoke(tm, request, executor, callback);
+
+            boolean signalled = latch.await(6, TimeUnit.SECONDS);
+            if (!signalled) {
+                return "ERR_UNSUPPORTED start timeout";
+            }
+            if (started[0]) {
+                return "OK";
+            }
+            return "ERR_UNSUPPORTED start failed code " + failCode[0];
+        } catch (Throwable t) {
+            return "ERR_UNSUPPORTED " + firstLine(shortMsg(t));
+        }
+    }
+
+    private static String stopSaved() {
+        try {
+            Object ctx = systemContext();
+            if (ctx == null) {
+                return "ERR_UNSUPPORTED no system context";
+            }
+            Object tm = tetheringManager(ctx);
+            if (tm == null) {
+                return "ERR_UNSUPPORTED no tethering service";
+            }
+            // stopTethering(int type).
+            tm.getClass().getMethod("stopTethering", int.class).invoke(tm, TETHERING_WIFI);
+            return "OK";
+        } catch (Throwable t) {
+            return "ERR_UNSUPPORTED " + firstLine(shortMsg(t));
+        }
+    }
+
+    // Compact one-line description of a Throwable, unwrapping reflection wrappers.
+    private static String shortMsg(Throwable t) {
+        Throwable c = t;
+        if (c instanceof InvocationTargetException && c.getCause() != null) {
+            c = c.getCause();
+        }
+        String m = c.getMessage();
+        return c.getClass().getSimpleName() + (m == null ? "" : ": " + m);
     }
 
     // A command's output is treated as failure if it contains "fail" (covers "fail",
