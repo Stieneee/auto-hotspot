@@ -5,26 +5,25 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.stieneee.autohotspot.core.AppSettings
 import com.stieneee.autohotspot.data.DataStoreSettingsRepository
-import com.stieneee.autohotspot.privilege.AdbManager
 import com.stieneee.autohotspot.privilege.ArmCoordinator
 import com.stieneee.autohotspot.privilege.ArmState
-import com.stieneee.autohotspot.privilege.PairingDiscovery
+import com.stieneee.autohotspot.privilege.PairingNotification
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
-/** Where the code-only pairing flow currently is. Drives which controls the UI reveals. */
+/**
+ * Where the notification-based pairing flow currently is. Drives which controls the UI reveals.
+ *
+ * The 6-digit code is entered via a direct-reply notification (see [PairingNotification]), not an
+ * in-app field, because the system pair dialog only advertises its mDNS pairing service while it is
+ * in the foreground — so the app must stay backgrounded while the code is typed into the shade.
+ */
 enum class PairingUi {
     /** Nothing in progress; show the "Pair device" entrypoint. */
     Idle,
 
-    /** Waiting for the mDNS `_adb-tls-pairing._tcp` endpoint (Pair dialog must be open). */
-    Discovering,
-
-    /** Endpoint discovered; reveal the 6-digit code field. */
-    AwaitingCode,
-
-    /** A pair/arm round-trip is running. */
-    Working,
+    /** Notification posted; the user enters the code from the shade and the receiver pairs. */
+    AwaitingCodeViaNotification,
 }
 
 data class UiState(
@@ -37,9 +36,6 @@ data class UiState(
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = DataStoreSettingsRepository(app)
     private val coordinator = ArmCoordinator(app)
-
-    /** Endpoint discovered by [beginPairing], consumed by [submitPairingCode]. */
-    private var pairingEndpoint: PairingDiscovery.Endpoint? = null
 
     private val extra = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = combine(repo.settings, extra) { s, e ->
@@ -63,66 +59,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshDaemon() = autoArm()
 
     /**
-     * Start the code-only pairing flow: discover the mDNS pairing endpoint (host/port) so the user
-     * only ever types the 6-digit code. The `_adb-tls-pairing._tcp` service is advertised only while
-     * the system "Pair device with pairing code" dialog is open, so guide the user there on failure.
+     * Re-check arm status when the app returns to the foreground. Once the notification receiver has
+     * paired + armed the daemon, [ArmCoordinator.ensureArmed] returns [ArmState.Armed] and the
+     * status card flips to Ready.
      */
-    fun beginPairing() = viewModelScope.launch {
-        pairingEndpoint = null
-        extra.update { it.copy(pairing = PairingUi.Discovering, message = null) }
-        val result = PairingDiscovery.discoverPairingEndpoint(getApplication())
-        result.fold(
-            onSuccess = { endpoint ->
-                pairingEndpoint = endpoint
-                extra.update { it.copy(pairing = PairingUi.AwaitingCode, message = null) }
-            },
-            onFailure = {
-                extra.update {
-                    it.copy(
-                        pairing = PairingUi.Idle,
-                        message = "Open Settings ▸ Wireless debugging ▸ Pair device with " +
-                            "pairing code, then try again",
-                    )
-                }
-            },
-        )
-    }
+    fun onResumed() = autoArm()
 
-    /** Submit the 6-digit code against the discovered endpoint, then arm on success. */
-    fun submitPairingCode(code: String) = viewModelScope.launch {
-        val endpoint = pairingEndpoint
-        if (endpoint == null) {
-            extra.update {
-                it.copy(pairing = PairingUi.Idle, message = "Tap Pair device first")
-            }
-            return@launch
-        }
-        extra.update { it.copy(pairing = PairingUi.Working, message = null) }
-        val paired = AdbManager.pair(getApplication(), endpoint.host, endpoint.port, code)
-        if (paired.isFailure) {
-            extra.update {
-                it.copy(
-                    pairing = PairingUi.AwaitingCode,
-                    message = "Pairing failed: ${paired.exceptionOrNull()?.message}",
-                )
-            }
-            return@launch
-        }
-        // Paired: autoConnect + launch the daemon.
-        val state = coordinator.ensureArmed()
-        pairingEndpoint = null
+    /**
+     * Start the notification pairing flow: post the direct-reply pairing notification and tell the
+     * user to enter the code from the shade. Discovery/pairing happens in [PairingReplyReceiver] at
+     * code-submit time (when the system pair dialog is still foreground and advertising) — NOT here.
+     */
+    fun beginPairing() {
+        PairingNotification.post(getApplication())
         extra.update {
             it.copy(
-                pairing = PairingUi.Idle,
-                armState = state,
-                message = messageFor(state),
+                pairing = PairingUi.AwaitingCodeViaNotification,
+                message = "Check your notifications to enter the code.",
             )
         }
     }
 
-    /** Abandon an in-progress pairing so the user can restart discovery from scratch. */
+    /** Abandon the pairing flow and clear the pairing notification. */
     fun cancelPairing() {
-        pairingEndpoint = null
+        PairingNotification.cancel(getApplication())
         extra.update { it.copy(pairing = PairingUi.Idle, message = null) }
     }
 

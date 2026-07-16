@@ -11,6 +11,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.stieneee.autohotspot.privilege.ArmState
 
@@ -19,6 +21,10 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     val ui by vm.uiState.collectAsState()
     val ctx = LocalContext.current
     val scroll = rememberScrollState()
+
+    // When the app returns to the foreground (e.g. after the user pairs via the notification while
+    // the pair dialog was open), re-check arm status so the status card flips to Ready once armed.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.onResumed() }
 
     Column(
         Modifier.fillMaxSize().padding(16.dp).verticalScroll(scroll),
@@ -105,7 +111,6 @@ private fun StatusSection(ui: UiState, vm: MainViewModel, ctx: Context) {
 
         is ArmState.NeedsPairing -> {
             Text("Pair this device to continue", style = MaterialTheme.typography.titleMedium)
-            PairingSection(ui, vm, ctx)
         }
 
         is ArmState.Failed -> {
@@ -126,6 +131,14 @@ private fun StatusSection(ui: UiState, vm: MainViewModel, ctx: Context) {
         }
     }
 
+    // Show the notification pairing flow whenever the device needs pairing, or the user has an
+    // in-progress pairing (posted the notification) regardless of the last arm classification.
+    if (state !is ArmState.Armed &&
+        (state is ArmState.NeedsPairing || ui.pairing == PairingUi.AwaitingCodeViaNotification)
+    ) {
+        PairingSection(ui, vm, ctx)
+    }
+
     // Surface the latest human-readable message under every non-armed state (armed already says
     // "Ready"). Avoid duplicating it for Failed, which prints it inline above.
     if (state !is ArmState.Armed && state !is ArmState.Failed) {
@@ -134,54 +147,41 @@ private fun StatusSection(ui: UiState, vm: MainViewModel, ctx: Context) {
 }
 
 /**
- * Code-only pairing flow. "Pair device" starts mDNS discovery of the pairing endpoint so the user
- * types only the 6-digit code once the endpoint is found.
+ * Notification-based pairing flow. The 6-digit code is typed into a direct-reply notification (not
+ * an in-app field) because the system pair dialog only advertises its mDNS pairing service while it
+ * is foreground — so the user must keep it open and type the code from the notification shade,
+ * without switching back to this app until the notification says paired.
  */
 @Composable
 private fun PairingSection(ui: UiState, vm: MainViewModel, ctx: Context) {
+    Text("To pair this device:", style = MaterialTheme.typography.bodyMedium)
     Text(
-        "In Settings ▸ Developer options ▸ Wireless debugging, tap " +
-            "'Pair device with pairing code'.",
+        "1. Tap \"Pair device\" below (posts a notification).",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    Text(
+        "2. Open Settings ▸ Developer options ▸ Wireless debugging ▸ " +
+            "\"Pair device with pairing code\".",
         style = MaterialTheme.typography.bodySmall,
     )
     OutlinedButton(onClick = { openDeveloperOptions(ctx) }) { Text("Open Developer options") }
+    Text(
+        "3. Pull down the notification shade and type the 6-digit code into the Auto-Hotspot " +
+            "notification. Keep the pair dialog open — don't switch back to this app until it " +
+            "says paired.",
+        style = MaterialTheme.typography.bodySmall,
+    )
 
     when (ui.pairing) {
         PairingUi.Idle -> {
             Button(onClick = vm::beginPairing) { Text("Pair device") }
         }
 
-        PairingUi.Discovering -> {
-            Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(20.dp))
-                Text("Waiting for the Pair dialog…")
-            }
-        }
-
-        PairingUi.AwaitingCode -> {
-            var code by remember { mutableStateOf("") }
-            OutlinedTextField(
-                value = code,
-                onValueChange = { code = it.filter(Char::isDigit).take(6) },
-                label = { Text("6-digit pairing code") },
-                singleLine = true,
+        PairingUi.AwaitingCodeViaNotification -> {
+            Text(
+                "Waiting for the code from your notification…",
+                style = MaterialTheme.typography.bodyMedium,
             )
-            Button(
-                onClick = { vm.submitPairingCode(code) },
-                enabled = code.length == 6,
-            ) { Text("Pair") }
-            // The pairing endpoint can go stale (Pair dialog closed / rotated); let the user
-            // reset discovery and start over without leaving the screen.
-            OutlinedButton(onClick = vm::cancelPairing) { Text("Restart pairing") }
-        }
-
-        PairingUi.Working -> {
-            Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(20.dp))
-                Text("Pairing…")
-            }
             OutlinedButton(onClick = vm::cancelPairing) { Text("Cancel") }
         }
     }

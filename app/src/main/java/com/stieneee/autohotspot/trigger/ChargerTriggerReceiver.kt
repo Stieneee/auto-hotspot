@@ -32,7 +32,8 @@ class ChargerTriggerReceiver : BroadcastReceiver() {
                         isWirelessCharge(plugged)
                     } else true
                     if (fire) {
-                        TriggerDispatcher(context.applicationContext, repo, HotspotDaemonClient())
+                        TriggerDispatcher(context.applicationContext, repo,
+                            HotspotDaemonClient(context.applicationContext))
                             .onEvent(TriggerEvent(TriggerSource.CHARGER, connected))
                     }
                 }

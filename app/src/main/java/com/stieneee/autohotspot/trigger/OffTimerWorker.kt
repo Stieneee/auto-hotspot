@@ -12,7 +12,7 @@ class OffTimerWorker(context: Context, params: WorkerParameters) :
         TriggerDispatcher(
             applicationContext,
             DataStoreSettingsRepository(applicationContext),
-            HotspotDaemonClient(),
+            HotspotDaemonClient(applicationContext),
         ).onOffTimerFired()
         return Result.success()
     }
