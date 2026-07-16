@@ -1,0 +1,95 @@
+package com.stieneee.autohotspot.trigger
+
+import android.app.RemoteInput
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import com.stieneee.autohotspot.privilege.AdbManager
+import com.stieneee.autohotspot.privilege.ArmCoordinator
+import com.stieneee.autohotspot.privilege.ArmState
+import com.stieneee.autohotspot.privilege.PairingDiscovery
+import com.stieneee.autohotspot.privilege.PairingNotification
+import kotlinx.coroutines.runBlocking
+
+/**
+ * Receives the direct-reply (RemoteInput) 6-digit code from [PairingNotification] and completes the
+ * wireless-debugging pairing.
+ *
+ * CRITICAL TIMING: this fires the instant the user hits send on the notification reply. At that
+ * moment the shade collapses and the system "Pair device with pairing code" dialog is STILL the
+ * foreground activity, so it is STILL advertising `_adb-tls-pairing._tcp`. That is the only window
+ * in which [PairingDiscovery.discoverPairingEndpoint] can find the endpoint — so we discover and
+ * pair right here, off the main thread, within [goAsync]'s window.
+ */
+class PairingReplyReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val code = RemoteInput.getResultsFromIntent(intent)
+            ?.getCharSequence(PairingNotification.RESULT_KEY)
+            ?.toString()
+            ?.trim()
+
+        if (code.isNullOrBlank()) {
+            PairingNotification.update(
+                context,
+                "No code entered — tap Enter code and type the 6 digits.",
+            )
+            return
+        }
+
+        val appContext = context.applicationContext
+        val pending = goAsync()
+        Thread {
+            try {
+                runBlocking {
+                    PairingNotification.update(appContext, "Pairing…")
+
+                    // The pair dialog is still foreground right now, so it's advertising.
+                    val ep = PairingDiscovery
+                        .discoverPairingEndpoint(appContext, 15_000)
+                        .getOrNull()
+                    if (ep == null) {
+                        PairingNotification.update(
+                            appContext,
+                            "Couldn't find the pairing service. Make sure the 'Pair device with " +
+                                "pairing code' dialog is still open, then tap Enter code again.",
+                        )
+                        return@runBlocking
+                    }
+
+                    val pr = AdbManager.pair(appContext, ep.host, ep.port, code)
+                    if (pr.isFailure) {
+                        val msg = pr.exceptionOrNull()?.message ?: "unknown error"
+                        PairingNotification.update(
+                            appContext,
+                            "Pairing failed (wrong or expired code). Reopen the pair dialog and " +
+                                "try again: $msg",
+                        )
+                        return@runBlocking
+                    }
+
+                    // Pairing succeeded — the hard part. Arming is best-effort from here.
+                    PairingNotification.update(appContext, "Paired ✓ — arming…")
+                    val st = ArmCoordinator(appContext).ensureArmed(connectTimeoutMs = 8000)
+                    if (st is ArmState.Armed) {
+                        PairingNotification.update(
+                            appContext,
+                            "Auto-Hotspot ready ✓",
+                            ongoing = false,
+                        )
+                    } else {
+                        PairingNotification.update(
+                            appContext,
+                            "Paired ✓. Open the app to finish arming.",
+                            ongoing = false,
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                // No exception must escape onReceive/goAsync; surface it on the notification.
+                PairingNotification.update(appContext, "Pairing error: ${t.message}")
+            } finally {
+                pending.finish()
+            }
+        }.start()
+    }
+}
