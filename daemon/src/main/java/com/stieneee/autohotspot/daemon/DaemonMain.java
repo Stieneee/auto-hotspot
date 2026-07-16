@@ -83,13 +83,7 @@ public final class DaemonMain {
                 response = failed(exec(new String[]{"cmd", "wifi", "stop-softap"}))
                         ? "ERR stop" : "OK";
             } else if (line.equals("STATUS")) {
-                String s = exec(new String[]{"cmd", "wifi", "is-softap-enabled"});
-                if (failed(s)) {
-                    response = "ERR status";
-                } else {
-                    response = (s.toLowerCase().contains("enabled") && !s.toLowerCase().contains("disabled"))
-                            ? "ON" : "OFF";
-                }
+                response = savedStatus();
             } else {
                 response = "ERR unknown";
             }
@@ -153,10 +147,43 @@ public final class DaemonMain {
             Class<?> atCls = Class.forName("android.app.ActivityThread");
             Object at = atCls.getMethod("systemMain").invoke(null);
             systemContext = at.getClass().getMethod("getSystemContext").invoke(at);
+            applyShellIdentity(systemContext);
         } catch (Throwable t) {
             systemContext = null;
         }
         return systemContext;
+    }
+
+    // The synthesized system Context reports op-package "android" (uid 1000). Our process
+    // runs as the shell uid (2000 = com.android.shell), which is the identity that actually
+    // holds TETHER_PRIVILEGED. Unless we make the Context present that identity, TetheringManager
+    // rejects startTethering with TETHER_ERROR_NO_CHANGE_TETHERING_PERMISSION (14). On Android 12+
+    // the op-package is derived from the Context's AttributionSource, so we replace it with one
+    // declaring (our uid, com.android.shell). Verified working on Pixel 7a / Android 16.
+    // Best-effort + fully guarded: pre-12 devices lack AttributionSource, and there the
+    // cmd-wifi fallback path applies instead.
+    private static void applyShellIdentity(Object ctx) {
+        int uid = android.os.Process.myUid();
+        try {
+            Class<?> b = Class.forName("android.content.AttributionSource$Builder");
+            Object builder = b.getConstructor(int.class).newInstance(uid);
+            b.getMethod("setPackageName", String.class).invoke(builder, "com.android.shell");
+            Object attrSrc = b.getMethod("build").invoke(builder);
+            java.lang.reflect.Field f = ctx.getClass().getDeclaredField("mAttributionSource");
+            f.setAccessible(true);
+            f.set(ctx, attrSrc);
+        } catch (Throwable ignore) {
+            // Pre-12 fallback: set the legacy op-package field directly.
+            for (String field : new String[]{"mOpPackageName", "mBasePackageName"}) {
+                try {
+                    java.lang.reflect.Field f = ctx.getClass().getDeclaredField(field);
+                    f.setAccessible(true);
+                    f.set(ctx, "com.android.shell");
+                } catch (Throwable ignore2) {
+                    // leave as-is
+                }
+            }
+        }
     }
 
     // Resolve the TetheringManager (Context.TETHERING_SERVICE == "tethering").
@@ -256,6 +283,38 @@ public final class DaemonMain {
             // stopTethering(int type).
             tm.getClass().getMethod("stopTethering", int.class).invoke(tm, TETHERING_WIFI);
             return "OK";
+        } catch (Throwable t) {
+            return "ERR_UNSUPPORTED " + firstLine(shortMsg(t));
+        }
+    }
+
+    // Report hotspot state via TetheringManager.getTetheredIfaces() rather than
+    // `cmd wifi is-softap-enabled`, which is denied to the shell uid on Android 16.
+    // A Wi-Fi tether surfaces an iface like "wlan0"/"ap0"; USB/BT tethers use other
+    // names, so we only report ON for a Wi-Fi iface. Reply ON | OFF | ERR_UNSUPPORTED.
+    private static String savedStatus() {
+        try {
+            Object ctx = systemContext();
+            if (ctx == null) {
+                return "ERR_UNSUPPORTED no system context";
+            }
+            Object tm = tetheringManager(ctx);
+            if (tm == null) {
+                return "ERR_UNSUPPORTED no tethering service";
+            }
+            Object result = tm.getClass().getMethod("getTetheredIfaces").invoke(tm);
+            if (result instanceof String[]) {
+                for (String iface : (String[]) result) {
+                    if (iface == null) {
+                        continue;
+                    }
+                    String s = iface.toLowerCase();
+                    if (s.startsWith("wlan") || s.startsWith("ap") || s.startsWith("softap")) {
+                        return "ON";
+                    }
+                }
+            }
+            return "OFF";
         } catch (Throwable t) {
             return "ERR_UNSUPPORTED " + firstLine(shortMsg(t));
         }
