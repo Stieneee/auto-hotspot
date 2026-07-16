@@ -31,6 +31,12 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    // Standalone Conscrypt: the ADB pairing handshake needs TLS keying-material export. Without a
+    // bundled Conscrypt, libadb reflects on the PLATFORM com.android.org.conscrypt.Conscrypt, whose
+    // exportKeyingMaterial(SSLSocket,String,byte[],int) signature is gone on Android 16
+    // (NoSuchMethodException → pairing fails). Bundling org.conscrypt makes libadb's
+    // SslUtils.isCustomConscrypt() true so it uses org.conscrypt.Conscrypt's stable signature.
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
     // BouncyCastle: pin ALL three artifacts to the same version. A transitive dep bumps
     // bcprov to 1.81 while bcpkix/bcutil stay 1.78.1; that skew breaks class linking at
     // runtime (Failed resolution of org.bouncycastle.asn1.edec.EdECObjectIdentifiers during
