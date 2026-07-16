@@ -23,13 +23,16 @@ class ArmCoordinator(context: Context) {
      *   (never-paired -> [ArmState.NeedsPairing], adbd unreachable ->
      *   [ArmState.NeedsWirelessDebugging], anything else -> [ArmState.Failed]).
      */
-    suspend fun ensureArmed(): ArmState {
+    suspend fun ensureArmed(
+        connectTimeoutMs: Long = 20_000,
+        pollBudgetMs: Long = 2_000,
+    ): ArmState {
         if (launcher.isDaemonRunning()) return ArmState.Armed
 
-        val result = launcher.armAuto()
+        val result = launcher.armAuto(connectTimeoutMs)
         return result.fold(
             onSuccess = {
-                if (awaitDaemon()) {
+                if (awaitDaemon(pollBudgetMs)) {
                     ArmState.Armed
                 } else {
                     ArmState.Failed("daemon did not come up after launch")
@@ -44,13 +47,19 @@ class ArmCoordinator(context: Context) {
     /**
      * Poll [DaemonLauncher.isDaemonRunning] with a short bounded backoff. The backgrounded
      * `app_process &` may not have bound its abstract socket by the time [DaemonLauncher.armAuto]
-     * returns, so a single immediate check can spuriously report "not up". Bounded to ~2s total.
+     * returns, so a single immediate check can spuriously report "not up". Bounded to [budgetMs]
+     * total so short-budget callers (e.g. a trigger self-arming inside a broadcast window) don't
+     * overrun their execution window.
      */
-    private suspend fun awaitDaemon(): Boolean {
+    private suspend fun awaitDaemon(budgetMs: Long): Boolean {
         if (launcher.isDaemonRunning()) return true
-        val delaysMs = longArrayOf(200, 300, 300, 400, 400, 400)  // ~2s cumulative
+        val delaysMs = longArrayOf(200, 300, 300, 400, 400, 400)
+        var elapsed = 0L
         for (waitMs in delaysMs) {
-            delay(waitMs)
+            if (elapsed >= budgetMs) break
+            val step = minOf(waitMs, budgetMs - elapsed)
+            delay(step)
+            elapsed += step
             if (launcher.isDaemonRunning()) return true
         }
         return false

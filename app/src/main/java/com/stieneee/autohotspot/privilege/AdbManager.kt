@@ -208,12 +208,16 @@ object AdbManager {
      * [command] as a single `shell:` command line, returning combined stdout/stderr. This is the
      * host/port-free counterpart to [shell]; a [PAIRING_REQUIRED] failure propagates unchanged.
      */
-    suspend fun autoShell(context: Context, command: List<String>): Result<String> =
+    suspend fun autoShell(
+        context: Context,
+        command: List<String>,
+        connectTimeoutMs: Long = 20_000,
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val mgr = AutoHotspotAdbManager.get(context)
                 if (!mgr.isConnected) {
-                    autoConnect(context).getOrThrow()
+                    autoConnect(context, connectTimeoutMs).getOrThrow()
                 }
                 val stream: AdbStream = mgr.openStream("shell:" + command.joinToString(" "))
                 stream.use { s ->

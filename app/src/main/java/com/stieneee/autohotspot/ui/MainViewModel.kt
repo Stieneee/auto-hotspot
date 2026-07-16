@@ -29,7 +29,6 @@ enum class PairingUi {
 
 data class UiState(
     val settings: AppSettings = AppSettings(),
-    val daemonRunning: Boolean = false,
     val armState: ArmState? = null,
     val pairing: PairingUi = PairingUi.Idle,
     val message: String? = null,
@@ -55,7 +54,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         extra.update {
             it.copy(
                 armState = state,
-                daemonRunning = state is ArmState.Armed,
                 message = messageFor(state),
             )
         }
@@ -117,17 +115,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 pairing = PairingUi.Idle,
                 armState = state,
-                daemonRunning = state is ArmState.Armed,
                 message = messageFor(state),
             )
         }
     }
 
-    private fun messageFor(state: ArmState): String = when (state) {
-        is ArmState.Armed -> "Ready — hotspot control active"
-        is ArmState.NeedsWirelessDebugging -> "Turn on Wireless debugging to finish"
-        is ArmState.NeedsPairing -> "Pair this device to continue"
+    /** Abandon an in-progress pairing so the user can restart discovery from scratch. */
+    fun cancelPairing() {
+        pairingEndpoint = null
+        extra.update { it.copy(pairing = PairingUi.Idle, message = null) }
+    }
+
+    /**
+     * Human-readable detail for the message area. The [StatusSection] title already fully describes
+     * the armed / needs-wireless-debugging / needs-pairing states, so we return null for those to
+     * avoid duplicating that copy; only [ArmState.Failed] carries extra detail worth surfacing.
+     */
+    private fun messageFor(state: ArmState): String? = when (state) {
         is ArmState.Failed -> "Arm failed: ${state.msg}"
+        is ArmState.Armed,
+        is ArmState.NeedsWirelessDebugging,
+        is ArmState.NeedsPairing -> null
     }
 
     fun setDelay(min: Int) = viewModelScope.launch { repo.update { it.copy(offDelayMinutes = min) } }

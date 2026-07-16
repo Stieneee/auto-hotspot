@@ -50,10 +50,10 @@ class DaemonLauncher(private val context: Context) {
      * [AdbManager.autoShell], which mDNS-discovers and (re)connects to adbd as needed. Reuses the
      * exact same staging + launch strings — including the app-uid auth arg — as [arm].
      */
-    suspend fun armAuto(): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun armAuto(connectTimeoutMs: Long = 20_000): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            AdbManager.autoShell(appContext, listOf(stageCommand())).getOrThrow()
-            AdbManager.autoShell(appContext, listOf(launchCommand())).getOrThrow()
+            AdbManager.autoShell(appContext, listOf(stageCommand()), connectTimeoutMs).getOrThrow()
+            AdbManager.autoShell(appContext, listOf(launchCommand()), connectTimeoutMs).getOrThrow()
             Unit
         }
     }

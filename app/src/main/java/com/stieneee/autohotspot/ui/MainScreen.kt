@@ -171,6 +171,9 @@ private fun PairingSection(ui: UiState, vm: MainViewModel, ctx: Context) {
                 onClick = { vm.submitPairingCode(code) },
                 enabled = code.length == 6,
             ) { Text("Pair") }
+            // The pairing endpoint can go stale (Pair dialog closed / rotated); let the user
+            // reset discovery and start over without leaving the screen.
+            OutlinedButton(onClick = vm::cancelPairing) { Text("Restart pairing") }
         }
 
         PairingUi.Working -> {
@@ -179,6 +182,7 @@ private fun PairingSection(ui: UiState, vm: MainViewModel, ctx: Context) {
                 CircularProgressIndicator(Modifier.size(20.dp))
                 Text("Pairing…")
             }
+            OutlinedButton(onClick = vm::cancelPairing) { Text("Cancel") }
         }
     }
 }
