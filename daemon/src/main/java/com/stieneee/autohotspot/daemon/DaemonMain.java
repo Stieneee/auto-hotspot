@@ -1,9 +1,5 @@
 package com.stieneee.autohotspot.daemon;
 
-import android.net.Credentials;
-import android.net.LocalServerSocket;
-import android.net.LocalSocket;
-
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -12,37 +8,38 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 
 public final class DaemonMain {
-    private static final String SOCKET = "auto_hotspot_daemon";
+    // Loopback TCP port the daemon listens on. SELinux permits untrusted_app -> loopback TCP
+    // (unlike abstract unix sockets, where connectto is denied to our app on enforcing devices).
+    private static final int PORT = 47837;
 
-    // UID of the owning app allowed to talk to us. -1 means unrestricted (backward-compatible).
-    private static int allowedUid = -1;
+    // Shared secret the app must present on every request. TCP cannot read the peer UID
+    // (SO_PEERCRED is unix-socket only), so a token replaces the old UID-based auth.
+    private static String expectedToken = "";
 
     public static void main(String[] args) throws Exception {
-        if (args != null && args.length >= 1) {
-            try {
-                allowedUid = Integer.parseInt(args[0].trim());
-            } catch (NumberFormatException e) {
-                allowedUid = -1;
-            }
+        if (args != null && args.length >= 1 && args[0] != null) {
+            expectedToken = args[0].trim();
         }
 
-        LocalServerSocket server = new LocalServerSocket(SOCKET); // abstract namespace
+        // Bind to 127.0.0.1 ONLY (never 0.0.0.0) so the daemon is unreachable off-device.
+        // Loopback is independent of Wi-Fi, so this works with Wi-Fi off.
+        ServerSocket server = new ServerSocket();
+        server.setReuseAddress(true);
+        server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT));
         while (true) {
-            LocalSocket client = server.accept();
+            Socket client = server.accept();
             try {
-                if (allowedUid >= 0 && !isAuthorized(client)) {
-                    OutputStream out = client.getOutputStream();
-                    out.write(("ERR unauthorized\n").getBytes(StandardCharsets.UTF_8));
-                    out.flush();
-                } else {
-                    handle(client);
-                }
+                handle(client);
             } catch (Exception ignored) {
             } finally {
                 try { client.close(); } catch (Exception ignored) {}
@@ -50,39 +47,52 @@ public final class DaemonMain {
         }
     }
 
-    private static boolean isAuthorized(LocalSocket client) {
-        try {
-            Credentials creds = client.getPeerCredentials();
-            return creds != null && creds.getUid() == allowedUid;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private static void handle(LocalSocket client) throws Exception {
+    private static void handle(Socket client) throws Exception {
+        client.setSoTimeout(8000);
         BufferedReader in = new BufferedReader(
                 new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
         OutputStream out = client.getOutputStream();
         String response;
         try {
+            // Request line: <token>\t<command>. The command may itself contain tabs
+            // (e.g. START\tssid\t...), so split only on the FIRST tab.
             String line = in.readLine();
             if (line == null) {
                 response = "ERR empty";
-            } else if (line.startsWith("START\t")) {
-                String[] p = line.split("\t", -1); // START ssid sec pass band
+                out.write((response + "\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                return;
+            }
+            int i = line.indexOf('\t');
+            if (i < 0) {
+                response = "ERR bad request";
+                out.write((response + "\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                return;
+            }
+            String token = line.substring(0, i);
+            String command = line.substring(i + 1);
+            if (!expectedToken.equals(token)) {
+                out.write(("ERR unauthorized\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                return;
+            }
+
+            if (command.startsWith("START\t")) {
+                String[] p = command.split("\t", -1); // START ssid sec pass band
                 if (p.length < 5) {
                     response = "ERR bad request";
                 } else {
                     response = start(p[1], p[2], p[3], p[4]);
                 }
-            } else if (line.equals("START_SAVED")) {
+            } else if (command.equals("START_SAVED")) {
                 response = startSaved();
-            } else if (line.equals("STOP_SAVED")) {
+            } else if (command.equals("STOP_SAVED")) {
                 response = stopSaved();
-            } else if (line.equals("STOP")) {
+            } else if (command.equals("STOP")) {
                 response = failed(exec(new String[]{"cmd", "wifi", "stop-softap"}))
                         ? "ERR stop" : "OK";
-            } else if (line.equals("STATUS")) {
+            } else if (command.equals("STATUS")) {
                 response = savedStatus();
             } else {
                 response = "ERR unknown";

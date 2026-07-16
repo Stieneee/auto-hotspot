@@ -1,26 +1,32 @@
 package com.stieneee.autohotspot.privilege
 
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
+import android.content.Context
 import com.stieneee.autohotspot.core.HotspotState
 import com.stieneee.autohotspot.core.SoftApConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
 
 class HotspotDaemonClient(
-    private val socketName: String = "auto_hotspot_daemon",
+    private val context: Context,
+    private val port: Int = 47837,
 ) : Hotspot {
+
+    private val token: String = DaemonToken.get(context)
 
     private suspend fun exchange(request: String): String? = withContext(Dispatchers.IO) {
         runCatching {
-            LocalSocket().use { sock ->
-                sock.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", port), 3000)
                 sock.soTimeout = 3000
-                sock.outputStream.write((request + "\n").toByteArray())
-                sock.outputStream.flush()
-                BufferedReader(InputStreamReader(sock.inputStream)).readLine()
+                // Request framing: <token>\t<command>\n. The token is hex (no tab/newline),
+                // so the daemon splits on the first tab; the command may contain further tabs.
+                sock.getOutputStream().write(("$token\t$request\n").toByteArray())
+                sock.getOutputStream().flush()
+                BufferedReader(InputStreamReader(sock.getInputStream())).readLine()
             }
         }.getOrNull()
     }

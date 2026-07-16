@@ -25,7 +25,8 @@ class BluetoothTriggerReceiver : BroadcastReceiver() {
                 runBlocking {
                     val macs = repo.current().carDeviceMacs
                     if (matchesCarDevice(device?.address, macs)) {
-                        TriggerDispatcher(context.applicationContext, repo, HotspotDaemonClient())
+                        TriggerDispatcher(context.applicationContext, repo,
+                            HotspotDaemonClient(context.applicationContext))
                             .onEvent(TriggerEvent(TriggerSource.BLUETOOTH, active))
                     }
                 }
