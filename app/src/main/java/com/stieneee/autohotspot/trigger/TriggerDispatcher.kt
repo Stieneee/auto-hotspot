@@ -18,38 +18,74 @@ class TriggerDispatcher(
 
     suspend fun onEvent(event: TriggerEvent) {
         val settings = repo.current()
-        val hotspotState = hotspot.status()
+        // Only query the daemon when the event could turn the hotspot ON. For a
+        // clearing event the reduce path never needs current hotspot state, so we
+        // avoid an unnecessary (~socket-timeout-bounded) round-trip inside the
+        // broadcast receiver.
+        val hotspotState =
+            if (event.active) hotspot.status() else HotspotState.UNKNOWN
         val decision = StateMachine.reduce(
             settings.state, event, hotspotState, settings.offDelayMinutes)
-        persist(decision.newState)
-        runActions(decision.actions, settings)
+
+        // Run the decided actions, then persist a state consistent with what
+        // actually happened. The state machine drives which actions to attempt;
+        // the dispatcher reconciles the FINAL persisted ownership bit with the
+        // actuation result. activeTriggers always reflect the reduce() result.
+        var finalState = decision.newState
+        for (a in decision.actions) when (a) {
+            is HotspotAction.TurnOn -> {
+                val cfg = SoftApConfig(
+                    settings.hotspotSsid, settings.hotspotPassword, settings.hotspotBand)
+                finalState = when (hotspot.on(cfg)) {
+                    is HotspotResult.Ok -> finalState.copy(ownedByApp = true)
+                    is HotspotResult.Unavailable -> {
+                        NotificationFallback.postEnablePrompt(context)
+                        finalState.copy(ownedByApp = false)
+                    }
+                    is HotspotResult.Error -> finalState.copy(ownedByApp = false)
+                }
+            }
+            is HotspotAction.StartOffTimer -> scheduleOffTimer(a.delayMinutes)
+            is HotspotAction.CancelOffTimer -> cancelOffTimer()
+            // reduce() never emits TurnOff/None on this path; handled for exhaustiveness.
+            is HotspotAction.TurnOff -> hotspot.off()
+            is HotspotAction.None -> {}
+        }
+        persist(finalState)
     }
 
     suspend fun onOffTimerFired() {
         val settings = repo.current()
         val decision = StateMachine.onOffTimerFired(settings.state)
-        persist(decision.newState)
-        runActions(decision.actions, settings)
+
+        var finalState = decision.newState
+        for (a in decision.actions) when (a) {
+            is HotspotAction.TurnOff -> {
+                if (hotspot.off() is HotspotResult.Ok) {
+                    // Success: persist the cleared state (owned=false, triggers empty).
+                    finalState = decision.newState
+                } else {
+                    // Daemon momentarily unavailable: do NOT clear ownership,
+                    // else the hotspot is left physically ON with no owner and no
+                    // timer (stuck ON). Keep ownership and re-schedule the retry.
+                    finalState = settings.state.copy(ownedByApp = true)
+                    scheduleOffTimer(settings.offDelayMinutes)
+                }
+            }
+            is HotspotAction.None -> {}
+            is HotspotAction.TurnOn -> {}
+            is HotspotAction.StartOffTimer -> scheduleOffTimer(a.delayMinutes)
+            is HotspotAction.CancelOffTimer -> cancelOffTimer()
+        }
+        persist(finalState)
     }
 
     private suspend fun persist(state: AutoHotspotState) {
         repo.update { it.copy(state = state) }
     }
 
-    private suspend fun runActions(actions: List<HotspotAction>, settings: AppSettings) {
-        for (a in actions) when (a) {
-            is HotspotAction.TurnOn -> {
-                val cfg = SoftApConfig(settings.hotspotSsid, settings.hotspotPassword, settings.hotspotBand)
-                if (hotspot.on(cfg) == HotspotResult.Unavailable) {
-                    NotificationFallback.postEnablePrompt(context)
-                }
-            }
-            is HotspotAction.TurnOff -> hotspot.off()
-            is HotspotAction.StartOffTimer -> scheduleOffTimer(a.delayMinutes)
-            is HotspotAction.CancelOffTimer ->
-                WorkManager.getInstance(context).cancelUniqueWork(offTimerWork)
-            is HotspotAction.None -> {}
-        }
+    private fun cancelOffTimer() {
+        WorkManager.getInstance(context).cancelUniqueWork(offTimerWork)
     }
 
     private fun scheduleOffTimer(delayMinutes: Int) {

@@ -4,11 +4,9 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.stieneee.autohotspot.core.AppSettings
-import com.stieneee.autohotspot.core.TriggerSource
 import com.stieneee.autohotspot.data.DataStoreSettingsRepository
 import com.stieneee.autohotspot.privilege.AdbManager
 import com.stieneee.autohotspot.privilege.DaemonLauncher
-import com.stieneee.autohotspot.privilege.HotspotDaemonClient
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -21,7 +19,6 @@ data class UiState(
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = DataStoreSettingsRepository(app)
     private val launcher = DaemonLauncher(app)
-    private val hotspot = HotspotDaemonClient()
 
     private val extra = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = combine(repo.settings, extra) { s, e ->

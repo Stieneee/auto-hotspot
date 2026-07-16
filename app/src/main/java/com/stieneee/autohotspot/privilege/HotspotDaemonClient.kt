@@ -17,7 +17,7 @@ class HotspotDaemonClient(
         runCatching {
             LocalSocket().use { sock ->
                 sock.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
-                sock.soTimeout = 5000
+                sock.soTimeout = 3000
                 sock.outputStream.write((request + "\n").toByteArray())
                 sock.outputStream.flush()
                 BufferedReader(InputStreamReader(sock.inputStream)).readLine()

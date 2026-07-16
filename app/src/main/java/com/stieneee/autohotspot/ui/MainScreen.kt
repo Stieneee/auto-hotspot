@@ -45,10 +45,16 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
 
         // --- Off delay ---
         Card { Column(Modifier.padding(12.dp)) {
-            Text("Off delay: ${ui.settings.offDelayMinutes} min")
+            // Live value so dragging the slider updates only local state; commit to
+            // DataStore once, when the drag finishes (not on every tick).
+            var delay by remember(ui.settings.offDelayMinutes) {
+                mutableFloatStateOf(ui.settings.offDelayMinutes.toFloat())
+            }
+            Text("Off delay: ${delay.toInt()} min")
             Slider(
-                value = ui.settings.offDelayMinutes.toFloat(),
-                onValueChange = { vm.setDelay(it.toInt()) },
+                value = delay,
+                onValueChange = { delay = it },
+                onValueChangeFinished = { vm.setDelay(delay.toInt()) },
                 valueRange = 0f..30f, steps = 29,
             )
         } }
