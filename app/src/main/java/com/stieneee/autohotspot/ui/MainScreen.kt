@@ -36,6 +36,12 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         // --- Hotspot config ---
         Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Hotspot", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "The app toggles your phone's existing hotspot (no SSID/password needed). " +
+                    "These fields are an optional fallback: they're only used if this device " +
+                    "won't let the app toggle the saved hotspot directly.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             var ssid by remember(ui.settings.hotspotSsid) { mutableStateOf(ui.settings.hotspotSsid) }
             var pass by remember(ui.settings.hotspotPassword) { mutableStateOf(ui.settings.hotspotPassword) }
             OutlinedTextField(ssid, { ssid = it }, label = { Text("SSID") })
