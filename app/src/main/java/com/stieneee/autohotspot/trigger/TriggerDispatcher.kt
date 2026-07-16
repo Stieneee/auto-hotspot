@@ -68,8 +68,10 @@ class TriggerDispatcher(
                     // Daemon momentarily unavailable: do NOT clear ownership,
                     // else the hotspot is left physically ON with no owner and no
                     // timer (stuck ON). Keep ownership and re-schedule the retry.
+                    // Floor the retry delay at 1 min so a 0-minute user setting
+                    // cannot spin a tight WorkManager loop while the daemon is down.
                     finalState = settings.state.copy(ownedByApp = true)
-                    scheduleOffTimer(settings.offDelayMinutes)
+                    scheduleOffTimer(maxOf(settings.offDelayMinutes, 1))
                 }
             }
             is HotspotAction.None -> {}
