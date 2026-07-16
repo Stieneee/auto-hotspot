@@ -3,6 +3,7 @@ package com.stieneee.autohotspot.privilege
 import android.content.Context
 import android.os.Build
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbPairingRequiredException
 import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -146,6 +147,51 @@ object AdbManager {
                 if (!mgr.isConnected) {
                     val ok = mgr.connect(host, port)
                     if (!ok) throw java.io.IOException("ADB connect failed to $host:$port")
+                }
+                val stream: AdbStream = mgr.openStream("shell:" + command.joinToString(" "))
+                stream.use { s ->
+                    s.openInputStream().bufferedReader().readText()
+                }
+            }
+        }
+
+    /** Sentinel prefix used to mark an [autoConnect] failure caused by the device never
+     *  having been paired ([AdbPairingRequiredException]). Callers match on this to
+     *  distinguish "never paired" from "wireless debugging off / endpoint not found". */
+    const val PAIRING_REQUIRED = "PAIRING_REQUIRED"
+
+    /**
+     * mDNS-discover the `_adb-tls-connect._tcp` endpoint and connect (TLS) to it — no host/port
+     * required. On success the shared manager is left connected for subsequent [autoShell] calls.
+     *
+     * A [AdbPairingRequiredException] (device never paired) is surfaced as a failure whose message
+     * starts with [PAIRING_REQUIRED] so callers can react differently than to a plain connect
+     * timeout/IOException (which most likely means wireless debugging is off / not advertised).
+     */
+    suspend fun autoConnect(context: Context, timeoutMs: Long = 20_000): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                try {
+                    val ok = AutoHotspotAdbManager.get(context).autoConnect(context, timeoutMs)
+                    require(ok) { "autoConnect returned false" }
+                    Unit
+                } catch (e: AdbPairingRequiredException) {
+                    throw java.io.IOException("$PAIRING_REQUIRED: ${e.message}", e)
+                }
+            }
+        }
+
+    /**
+     * Ensure the shared manager is connected (running [autoConnect] first when it is not) and run
+     * [command] as a single `shell:` command line, returning combined stdout/stderr. This is the
+     * host/port-free counterpart to [shell]; a [PAIRING_REQUIRED] failure propagates unchanged.
+     */
+    suspend fun autoShell(context: Context, command: List<String>): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val mgr = AutoHotspotAdbManager.get(context)
+                if (!mgr.isConnected) {
+                    autoConnect(context).getOrThrow()
                 }
                 val stream: AdbStream = mgr.openStream("shell:" + command.joinToString(" "))
                 stream.use { s ->

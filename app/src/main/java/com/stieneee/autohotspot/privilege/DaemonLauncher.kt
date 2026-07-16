@@ -38,26 +38,45 @@ class DaemonLauncher(private val context: Context) {
      */
     suspend fun arm(host: String, port: Int): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            // 1. Stage the dex where the shell UID can read it. ~7KB dex -> ~9.5KB base64,
-            //    well under MAX_ARG_STRLEN (128KB), so a single-line `base64 -d` is safe.
-            val dexBytes = appContext.assets.open(DEX_ASSET).readBytes()
-            val b64 = Base64.encodeToString(dexBytes, Base64.NO_WRAP)
-            AdbManager.shell(
-                appContext, host, port,
-                listOf("echo $b64 | base64 -d > $DEX_PATH")
-            ).getOrThrow()
-
-            // 2. Launch detached under the shell UID, passing the app uid as the auth arg.
-            val appUid = appContext.applicationInfo.uid
-            AdbManager.shell(
-                appContext, host, port,
-                listOf(
-                    "CLASSPATH=$DEX_PATH nohup app_process /system/bin " +
-                        "$DAEMON_MAIN $appUid >/dev/null 2>&1 &"
-                )
-            ).getOrThrow()
+            // Route both the stage and launch commands over the host/port shell connection.
+            AdbManager.shell(appContext, host, port, listOf(stageCommand())).getOrThrow()
+            AdbManager.shell(appContext, host, port, listOf(launchCommand())).getOrThrow()
             Unit
         }
+    }
+
+    /**
+     * Host/port-free counterpart to [arm]: stages the dex and launches the daemon over
+     * [AdbManager.autoShell], which mDNS-discovers and (re)connects to adbd as needed. Reuses the
+     * exact same staging + launch strings — including the app-uid auth arg — as [arm].
+     */
+    suspend fun armAuto(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            AdbManager.autoShell(appContext, listOf(stageCommand())).getOrThrow()
+            AdbManager.autoShell(appContext, listOf(launchCommand())).getOrThrow()
+            Unit
+        }
+    }
+
+    /**
+     * Shell line that stages the dex where the shell UID can read it. ~7KB dex -> ~9.5KB base64,
+     * well under MAX_ARG_STRLEN (128KB), so a single-line `base64 -d` is safe.
+     */
+    private fun stageCommand(): String {
+        val dexBytes = appContext.assets.open(DEX_ASSET).readBytes()
+        val b64 = Base64.encodeToString(dexBytes, Base64.NO_WRAP)
+        return "echo $b64 | base64 -d > $DEX_PATH"
+    }
+
+    /**
+     * Shell line that launches the daemon detached under the shell UID, passing THIS app's uid as
+     * the first program argument (args[0]) — the daemon enforces UID auth against it, so omitting
+     * it would leave the daemon unrestricted.
+     */
+    private fun launchCommand(): String {
+        val appUid = appContext.applicationInfo.uid
+        return "CLASSPATH=$DEX_PATH nohup app_process /system/bin " +
+            "$DAEMON_MAIN $appUid >/dev/null 2>&1 &"
     }
 
     companion object {
