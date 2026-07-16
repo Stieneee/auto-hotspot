@@ -1,0 +1,156 @@
+package com.stieneee.autohotspot.privilege
+
+import android.content.Context
+import android.os.Build
+import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import java.io.File
+import java.math.BigInteger
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.Security
+import java.security.cert.Certificate
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.security.spec.PKCS8EncodedKeySpec
+import java.util.Date
+
+/**
+ * Generates + persists an RSA-2048 keypair and a matching self-signed X.509
+ * certificate in app-private storage. libadb-android's [AbsAdbConnectionManager]
+ * requires a [PrivateKey] and a [Certificate] (not a raw KeyPair) — the public key
+ * used during ADB auth is derived from the certificate.
+ */
+object KeyStoreHelper {
+    private const val KEY_FILE = "adb_private.pk8"   // PKCS#8 DER
+    private const val CERT_FILE = "adb_cert.der"     // X.509 DER
+
+    data class KeyCert(val privateKey: PrivateKey, val certificate: Certificate)
+
+    @Synchronized
+    fun getOrCreate(context: Context): KeyCert {
+        val keyFile = File(context.filesDir, KEY_FILE)
+        val certFile = File(context.filesDir, CERT_FILE)
+        if (keyFile.exists() && certFile.exists()) {
+            runCatching { load(keyFile, certFile) }.getOrNull()?.let { return it }
+        }
+        return generateAndStore(keyFile, certFile)
+    }
+
+    private fun load(keyFile: File, certFile: File): KeyCert {
+        val priv = KeyFactory.getInstance("RSA")
+            .generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
+        val cert = certFile.inputStream().use {
+            CertificateFactory.getInstance("X.509").generateCertificate(it)
+        }
+        return KeyCert(priv, cert)
+    }
+
+    private fun generateAndStore(keyFile: File, certFile: File): KeyCert {
+        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
+            Security.addProvider(BouncyCastleProvider())
+        }
+        val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
+            .generateKeyPair()
+
+        val now = System.currentTimeMillis()
+        val notBefore = Date(now)
+        // ~10 years; ADB only checks the key, but keep the cert valid long-term.
+        val notAfter = Date(now + 10L * 365 * 24 * 60 * 60 * 1000)
+        val subject = X500Name("CN=AutoHotspot")
+        val serial = BigInteger.valueOf(now)
+        val spki = SubjectPublicKeyInfo.getInstance(keyPair.public.encoded)
+
+        val builder = JcaX509v3CertificateBuilder(subject, serial, notBefore, notAfter, subject, keyPair.public)
+        val signer = JcaContentSignerBuilder("SHA256withRSA")
+            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+            .build(keyPair.private)
+        val holder = builder.build(signer)
+        val cert: X509Certificate = JcaX509CertificateConverter()
+            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+            .getCertificate(holder)
+        // silence unused warning; spki kept for clarity of intent
+        checkNotNull(spki)
+
+        keyFile.writeBytes(keyPair.private.encoded)          // PKCS#8 DER
+        certFile.writeBytes(cert.encoded)                    // X.509 DER
+        return KeyCert(keyPair.private, cert)
+    }
+}
+
+/**
+ * Concrete libadb-android manager. v3.1.1 abstract surface (confirmed against the
+ * resolved AAR): [getPrivateKey], [getCertificate], [getDeviceName]. The API level
+ * is supplied via [setApi].
+ */
+class AutoHotspotAdbManager private constructor(context: Context) : AbsAdbConnectionManager() {
+    private val keyCert = KeyStoreHelper.getOrCreate(context.applicationContext)
+
+    init {
+        api = Build.VERSION.SDK_INT
+    }
+
+    override fun getPrivateKey(): PrivateKey = keyCert.privateKey
+    override fun getCertificate(): Certificate = keyCert.certificate
+    override fun getDeviceName(): String = "AutoHotspot"
+
+    companion object {
+        @Volatile
+        private var instance: AutoHotspotAdbManager? = null
+
+        fun get(context: Context): AutoHotspotAdbManager =
+            instance ?: synchronized(this) {
+                instance ?: AutoHotspotAdbManager(context).also { instance = it }
+            }
+    }
+}
+
+/**
+ * Thin coroutine-friendly façade the rest of the app depends on. All blocking ADB IO
+ * runs on [Dispatchers.IO] and is surfaced as [Result] so callers can react to failures
+ * (including [io.github.muntashirakon.adb.AdbPairingRequiredException]).
+ */
+object AdbManager {
+
+    fun manager(context: Context): AbsAdbConnectionManager = AutoHotspotAdbManager.get(context)
+
+    /** PAIR with a wireless-debugging pairing endpoint using the 6-digit code. */
+    suspend fun pair(context: Context, host: String, port: Int, code: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val ok = AutoHotspotAdbManager.get(context).pair(host, port, code)
+                if (!ok) throw java.io.IOException("ADB pairing rejected")
+                Unit
+            }
+        }
+
+    /**
+     * Connect (TLS) to a wireless-debugging connect endpoint and run [command] as a single
+     * shell command line, returning its combined stdout/stderr. The [command] list is joined
+     * with spaces to form the `shell:` service string; pass an already-quoted pipeline as one
+     * element when shell metacharacters must survive.
+     */
+    suspend fun shell(context: Context, host: String, port: Int, command: List<String>): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val mgr = AutoHotspotAdbManager.get(context)
+                if (!mgr.isConnected) {
+                    val ok = mgr.connect(host, port)
+                    if (!ok) throw java.io.IOException("ADB connect failed to $host:$port")
+                }
+                val stream: AdbStream = mgr.openStream("shell:" + command.joinToString(" "))
+                stream.use { s ->
+                    s.openInputStream().bufferedReader().readText()
+                }
+            }
+        }
+}
