@@ -82,8 +82,13 @@ class DaemonLauncher(private val context: Context) {
      */
     private fun launchCommand(): String {
         val appUid = appContext.applicationInfo.uid
-        return "CLASSPATH=$DEX_PATH nohup app_process /system/bin " +
-            "$DAEMON_MAIN $appUid >/dev/null 2>&1 &"
+        // `setsid` fully detaches the daemon into its own session so it SURVIVES the ADB shell
+        // stream closing. `nohup ... &` alone is not enough: when libadb closes the wireless
+        // `shell:` stream, adbd kills the shell's process group and takes the daemon with it
+        // (verified on-device — the daemon died the instant pairing/arm finished). Redirect stdin
+        // from /dev/null too so nothing keeps the stream open.
+        return "CLASSPATH=$DEX_PATH setsid app_process /system/bin " +
+            "$DAEMON_MAIN $appUid </dev/null >/dev/null 2>&1 &"
     }
 
     companion object {
