@@ -33,8 +33,9 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     ) {
         Text("Auto-Hotspot", style = MaterialTheme.typography.headlineSmall)
 
-        // --- Privilege / arm status ---
+        // --- Status ---
         Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Status", style = MaterialTheme.typography.titleMedium)
             StatusSection(ui, vm, ctx)
         } }
 
@@ -69,30 +70,17 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
             }
         } }
 
-        // --- Off delay ---
-        Card { Column(Modifier.padding(12.dp)) {
-            // Live value so dragging the slider updates only local state; commit to
-            // DataStore once, when the drag finishes (not on every tick).
-            var delay by remember(ui.settings.offDelayMinutes) {
-                mutableFloatStateOf(ui.settings.offDelayMinutes.toFloat())
+        // --- Turn On (triggers that enable the hotspot) ---
+        Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Turn On", style = MaterialTheme.typography.titleMedium)
+            Text("Enable the hotspot when:", style = MaterialTheme.typography.bodySmall)
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("On a wireless charger", Modifier.weight(1f))
+                Switch(ui.settings.chargerTriggerEnabled, onCheckedChange = vm::setCharger)
             }
-            Text("Off delay: ${delay.toInt()} min")
-            Slider(
-                value = delay,
-                onValueChange = { delay = it },
-                onValueChangeFinished = { vm.setDelay(delay.toInt()) },
-                valueRange = 0f..30f, steps = 29,
-            )
-        } }
 
-        // --- Charger trigger ---
-        Card { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Wireless charger trigger", Modifier.weight(1f))
-            Switch(ui.settings.chargerTriggerEnabled, onCheckedChange = vm::setCharger)
-        } }
-
-        // --- Bluetooth devices (collapsible) ---
-        Card { Column(Modifier.padding(12.dp)) {
+            // Car Bluetooth devices (collapsible).
             var expanded by remember { mutableStateOf(false) }
             val selectedCount = ui.settings.carDeviceMacs.size
             Row(
@@ -100,7 +88,7 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Car Bluetooth devices", style = MaterialTheme.typography.titleMedium)
+                    Text("Connected to a car Bluetooth device")
                     Text(
                         if (selectedCount == 0) "None selected" else "$selectedCount selected",
                         style = MaterialTheme.typography.bodySmall,
@@ -109,7 +97,6 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
                 Text(if (expanded) "▾" else "▸", style = MaterialTheme.typography.titleMedium)
             }
             if (expanded) {
-                Spacer(Modifier.height(8.dp))
                 val devices = bondedDevices(ctx)
                 if (devices.isEmpty()) {
                     Text("No paired Bluetooth devices found.", style = MaterialTheme.typography.bodySmall)
@@ -125,6 +112,26 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
                     }
                 }
             }
+        } }
+
+        // --- Turn Off (delay after all triggers clear) ---
+        Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Turn Off", style = MaterialTheme.typography.titleMedium)
+            // Live value so dragging the slider updates only local state; commit to
+            // DataStore once, when the drag finishes (not on every tick).
+            var delay by remember(ui.settings.offDelayMinutes) {
+                mutableFloatStateOf(ui.settings.offDelayMinutes.toFloat())
+            }
+            Text(
+                "Disable the hotspot ${delay.toInt()} min after every trigger clears.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Slider(
+                value = delay,
+                onValueChange = { delay = it },
+                onValueChangeFinished = { vm.setDelay(delay.toInt()) },
+                valueRange = 0f..30f, steps = 29,
+            )
         } }
     }
 }
