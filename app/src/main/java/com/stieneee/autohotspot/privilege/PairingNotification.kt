@@ -25,47 +25,47 @@ object PairingNotification {
     const val RESULT_KEY = "pairing_code"
 
     private const val ICON = android.R.drawable.stat_sys_data_bluetooth
+    private const val PROMPT =
+        "Open Wireless debugging ▸ Pair device with pairing code, then type the " +
+            "6-digit code here. Keep that dialog open."
 
-    /** Post the direct-reply pairing notification (with the RemoteInput "Enter code" action). */
-    fun post(context: Context) {
+    // Single source of truth for the RemoteInput action so post() and update() can't drift on the
+    // MUTABLE flag / result key (a mismatch would silently drop the typed code).
+    private fun buildReplyAction(context: Context): Notification.Action {
         val remoteInput = RemoteInput.Builder(RESULT_KEY)
             .setLabel("6-digit code")
             .build()
-
         // MUTABLE is REQUIRED so the platform can fill the typed code into the broadcast intent.
-        val replyIntent = Intent(context, PairingReplyReceiver::class.java)
         val pendingIntent = PendingIntent.getBroadcast(
             context,
             0,
-            replyIntent,
+            Intent(context, PairingReplyReceiver::class.java),
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-
-        val action = Notification.Action.Builder(ICON, "Enter code", pendingIntent)
+        return Notification.Action.Builder(ICON, "Enter code", pendingIntent)
             .addRemoteInput(remoteInput)
             .setAllowGeneratedReplies(false)
             .build()
-
-        val n = Notification.Builder(context, App.CHANNEL_ID)
-            .setContentTitle("Pair Auto-Hotspot")
-            .setContentText(
-                "Open Wireless debugging ▸ Pair device with pairing code, then type the " +
-                    "6-digit code here. Keep that dialog open.",
-            )
-            .setSmallIcon(ICON)
-            .setStyle(
-                Notification.BigTextStyle().bigText(
-                    "Open Wireless debugging ▸ Pair device with pairing code, then type the " +
-                        "6-digit code here. Keep that dialog open.",
-                ),
-            )
-            .addAction(action)
-            .setOngoing(true)
-            .setAutoCancel(false)
-            .build()
-
-        context.getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
     }
+
+    private fun notify(context: Context, text: String, ongoing: Boolean, withAction: Boolean) {
+        // Never let a notification call escape onto the caller (a BroadcastReceiver whose only job is
+        // to keep this notification current). Swallow OEM/permission oddities as a last resort.
+        runCatching {
+            val builder = Notification.Builder(context, App.CHANNEL_ID)
+                .setContentTitle("Pair Auto-Hotspot")
+                .setContentText(text)
+                .setSmallIcon(ICON)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setOngoing(ongoing)
+                .setAutoCancel(!ongoing)
+            if (withAction) builder.addAction(buildReplyAction(context))
+            context.getSystemService(NotificationManager::class.java).notify(NOTIF_ID, builder.build())
+        }
+    }
+
+    /** Post the direct-reply pairing notification (with the RemoteInput "Enter code" action). */
+    fun post(context: Context) = notify(context, PROMPT, ongoing = true, withAction = true)
 
     /**
      * Re-notify [NOTIF_ID] with progress/result [text]. While [ongoing] is true the notification
@@ -73,38 +73,11 @@ object PairingNotification {
      * action is dropped and the notification becomes a plain, dismissible result so the flow reads
      * as finished.
      */
-    fun update(context: Context, text: String, ongoing: Boolean = true) {
-        val builder = Notification.Builder(context, App.CHANNEL_ID)
-            .setContentTitle("Pair Auto-Hotspot")
-            .setContentText(text)
-            .setSmallIcon(ICON)
-            .setStyle(Notification.BigTextStyle().bigText(text))
-            .setOngoing(ongoing)
-            .setAutoCancel(!ongoing)
-
-        if (ongoing) {
-            val remoteInput = RemoteInput.Builder(RESULT_KEY)
-                .setLabel("6-digit code")
-                .build()
-            val replyIntent = Intent(context, PairingReplyReceiver::class.java)
-            val pendingIntent = PendingIntent.getBroadcast(
-                context,
-                0,
-                replyIntent,
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            val action = Notification.Action.Builder(ICON, "Enter code", pendingIntent)
-                .addRemoteInput(remoteInput)
-                .setAllowGeneratedReplies(false)
-                .build()
-            builder.addAction(action)
-        }
-
-        context.getSystemService(NotificationManager::class.java).notify(NOTIF_ID, builder.build())
-    }
+    fun update(context: Context, text: String, ongoing: Boolean = true) =
+        notify(context, text, ongoing = ongoing, withAction = ongoing)
 
     /** Cancel the pairing notification (user aborted the flow). */
     fun cancel(context: Context) {
-        context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
+        runCatching { context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID) }
     }
 }

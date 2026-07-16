@@ -43,9 +43,11 @@ class PairingReplyReceiver : BroadcastReceiver() {
                 runBlocking {
                     PairingNotification.update(appContext, "Pairing…")
 
-                    // The pair dialog is still foreground right now, so it's advertising.
+                    // The pair dialog is still foreground right now, so it's advertising and
+                    // discovery normally resolves in ~1s; a 10s cap keeps the whole receiver well
+                    // inside the broadcast execution window even on the failure path.
                     val ep = PairingDiscovery
-                        .discoverPairingEndpoint(appContext, 15_000)
+                        .discoverPairingEndpoint(appContext, 10_000)
                         .getOrNull()
                     if (ep == null) {
                         PairingNotification.update(
