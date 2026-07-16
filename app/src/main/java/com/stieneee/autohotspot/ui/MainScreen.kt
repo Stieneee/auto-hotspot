@@ -34,7 +34,10 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         Text("Auto-Hotspot", style = MaterialTheme.typography.headlineSmall)
 
         // --- Status ---
-        Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Card(Modifier.fillMaxWidth()) { Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text("Status", style = MaterialTheme.typography.titleMedium)
             StatusSection(ui, vm, ctx)
         } }
