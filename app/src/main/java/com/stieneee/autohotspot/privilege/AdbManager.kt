@@ -58,9 +58,13 @@ object KeyStoreHelper {
     }
 
     private fun generateAndStore(keyFile: File, certFile: File): KeyCert {
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
-            Security.addProvider(BouncyCastleProvider())
-        }
+        // Pass our BouncyCastle provider INSTANCE to the builders rather than looking it up by
+        // name. Android registers its own stripped-down provider under the name "BC", so
+        // setProvider("BC") would resolve to Android's version (which lacks SHA256withRSA signing)
+        // and fail with "no such algorithm: SHA256WITHRSA for provider BC". Using the instance
+        // sidesteps the name collision entirely — no global provider registration needed.
+        val bc = BouncyCastleProvider()
+
         val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
             .generateKeyPair()
 
@@ -70,18 +74,15 @@ object KeyStoreHelper {
         val notAfter = Date(now + 10L * 365 * 24 * 60 * 60 * 1000)
         val subject = X500Name("CN=AutoHotspot")
         val serial = BigInteger.valueOf(now)
-        val spki = SubjectPublicKeyInfo.getInstance(keyPair.public.encoded)
 
         val builder = JcaX509v3CertificateBuilder(subject, serial, notBefore, notAfter, subject, keyPair.public)
         val signer = JcaContentSignerBuilder("SHA256withRSA")
-            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+            .setProvider(bc)
             .build(keyPair.private)
         val holder = builder.build(signer)
         val cert: X509Certificate = JcaX509CertificateConverter()
-            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+            .setProvider(bc)
             .getCertificate(holder)
-        // silence unused warning; spki kept for clarity of intent
-        checkNotNull(spki)
 
         keyFile.writeBytes(keyPair.private.encoded)          // PKCS#8 DER
         certFile.writeBytes(cert.encoded)                    // X.509 DER
