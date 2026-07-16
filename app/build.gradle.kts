@@ -30,7 +30,13 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
-    implementation("org.bouncycastle:bcpkix-jdk15to18:1.78.1") // cert gen for pairing
+    // BouncyCastle: pin ALL three artifacts to the same version. A transitive dep bumps
+    // bcprov to 1.81 while bcpkix/bcutil stay 1.78.1; that skew breaks class linking at
+    // runtime (Failed resolution of org.bouncycastle.asn1.edec.EdECObjectIdentifiers during
+    // ADB pairing keypair/cert generation). Keeping them aligned fixes it.
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81") // cert gen for pairing
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
+    implementation("org.bouncycastle:bcutil-jdk15to18:1.81")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }
