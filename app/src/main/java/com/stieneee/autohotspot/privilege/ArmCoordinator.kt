@@ -1,68 +1,58 @@
 package com.stieneee.autohotspot.privilege
 
 import android.content.Context
+import kotlinx.coroutines.delay
 
 /**
  * Single entrypoint the rest of the app uses to guarantee the shell-UID daemon is running
  * ("armed"). It hides the mDNS-autoconnect + dex-staging + launch dance behind one suspend call
- * and reports back a [ArmState] the UI can act on — including the two states that need user
- * interaction ([NeedsPairing], [NeedsWirelessDebugging]).
+ * and reports back an [ArmState] the UI can act on — including the two states that need user
+ * interaction ([ArmState.NeedsPairing], [ArmState.NeedsWirelessDebugging]).
  */
 class ArmCoordinator(context: Context) {
 
     private val appContext = context.applicationContext
     private val launcher = DaemonLauncher(appContext)
 
-    /** Outcome of an [ensureArmed] attempt. */
-    sealed interface ArmState {
-        /** Daemon is up (already running, or just launched successfully). */
-        object Armed : ArmState
-
-        /** Could not reach adbd — most likely wireless debugging is off / not advertised. */
-        object NeedsWirelessDebugging : ArmState
-
-        /** Device has never been paired; the user must complete a pairing-code exchange. */
-        object NeedsPairing : ArmState
-
-        /** Anything else; [msg] carries the underlying failure for logging/display. */
-        data class Failed(val msg: String) : ArmState
-    }
-
     /**
      * Ensure the daemon is running, launching it if necessary.
      *
      * - Already running -> [ArmState.Armed].
      * - [DaemonLauncher.armAuto] succeeds and the daemon is now reachable -> [ArmState.Armed].
-     * - armAuto failed because the device was never paired -> [ArmState.NeedsPairing].
-     * - armAuto failed to reach adbd (timeout/IOException) -> [ArmState.NeedsWirelessDebugging].
-     * - any other failure -> [ArmState.Failed].
+     * - armAuto failed: the failure message is mapped to an [ArmState] by [ArmClassifier]
+     *   (never-paired -> [ArmState.NeedsPairing], adbd unreachable ->
+     *   [ArmState.NeedsWirelessDebugging], anything else -> [ArmState.Failed]).
      */
     suspend fun ensureArmed(): ArmState {
         if (launcher.isDaemonRunning()) return ArmState.Armed
 
         val result = launcher.armAuto()
-        result.fold(
+        return result.fold(
             onSuccess = {
-                return if (launcher.isDaemonRunning()) {
+                if (awaitDaemon()) {
                     ArmState.Armed
                 } else {
                     ArmState.Failed("daemon did not come up after launch")
                 }
             },
             onFailure = { e ->
-                val msg = e.message ?: e.toString()
-                return when {
-                    // Distinct wrapped message from AdbManager.autoConnect: never paired.
-                    msg.contains(AdbManager.PAIRING_REQUIRED) -> ArmState.NeedsPairing
-                    // Could not find/reach adbd: mDNS returned nothing, timed out, or connect
-                    // IO error -> wireless debugging is most likely off / not advertised.
-                    msg.contains("autoConnect returned false") ||
-                        e is java.io.IOException ||
-                        e is java.util.concurrent.TimeoutException ||
-                        e is InterruptedException -> ArmState.NeedsWirelessDebugging
-                    else -> ArmState.Failed(msg)
-                }
+                ArmClassifier.classify(e.message ?: "unknown")
             },
         )
+    }
+
+    /**
+     * Poll [DaemonLauncher.isDaemonRunning] with a short bounded backoff. The backgrounded
+     * `app_process &` may not have bound its abstract socket by the time [DaemonLauncher.armAuto]
+     * returns, so a single immediate check can spuriously report "not up". Bounded to ~2s total.
+     */
+    private suspend fun awaitDaemon(): Boolean {
+        if (launcher.isDaemonRunning()) return true
+        val delaysMs = longArrayOf(200, 300, 300, 400, 400, 400)  // ~2s cumulative
+        for (waitMs in delaysMs) {
+            delay(waitMs)
+            if (launcher.isDaemonRunning()) return true
+        }
+        return false
     }
 }

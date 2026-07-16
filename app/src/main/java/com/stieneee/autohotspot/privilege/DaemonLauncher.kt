@@ -59,14 +59,21 @@ class DaemonLauncher(private val context: Context) {
     }
 
     /**
+     * The dex asset never changes at runtime, so read + base64-encode it exactly once and reuse the
+     * cached string for every [arm]/[armAuto] call. If the asset is missing this throws
+     * (FileNotFoundException/IOException) — a genuine packaging bug, deliberately surfaced as-is so
+     * it is not misclassified as an adbd-unreachable failure.
+     */
+    private val dexBase64: String by lazy {
+        val dexBytes = appContext.assets.open(DEX_ASSET).readBytes()
+        Base64.encodeToString(dexBytes, Base64.NO_WRAP)
+    }
+
+    /**
      * Shell line that stages the dex where the shell UID can read it. ~7KB dex -> ~9.5KB base64,
      * well under MAX_ARG_STRLEN (128KB), so a single-line `base64 -d` is safe.
      */
-    private fun stageCommand(): String {
-        val dexBytes = appContext.assets.open(DEX_ASSET).readBytes()
-        val b64 = Base64.encodeToString(dexBytes, Base64.NO_WRAP)
-        return "echo $b64 | base64 -d > $DEX_PATH"
-    }
+    private fun stageCommand(): String = "echo $dexBase64 | base64 -d > $DEX_PATH"
 
     /**
      * Shell line that launches the daemon detached under the shell UID, passing THIS app's uid as

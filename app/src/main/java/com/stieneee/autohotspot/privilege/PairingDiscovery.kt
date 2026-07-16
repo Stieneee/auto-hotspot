@@ -53,14 +53,27 @@ object PairingDiscovery {
             // Guards against resolving/resuming more than once across the many callbacks.
             val resolving = AtomicBoolean(false)
             val done = AtomicBoolean(false)
+            // Guards the single stopServiceDiscovery: discovery must be torn down on EVERY
+            // terminal path (success, failure, cancellation) but only once, never twice.
+            val stopped = AtomicBoolean(false)
 
-            val discoveryListener = object : NsdManager.DiscoveryListener {
+            lateinit var discoveryListener: NsdManager.DiscoveryListener
+            val stopDiscovery = {
+                if (stopped.compareAndSet(false, true)) {
+                    runCatching { nsd.stopServiceDiscovery(discoveryListener) }
+                }
+            }
+
+            discoveryListener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) {}
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     // Only kick off one resolve at a time; the resolve callback finishes the job.
                     if (resolving.compareAndSet(false, true)) {
-                        nsd.resolveService(serviceInfo, resolveListener(cont, resolving, done))
+                        nsd.resolveService(
+                            serviceInfo,
+                            resolveListener(cont, resolving, done, stopDiscovery),
+                        )
                     }
                 }
 
@@ -70,6 +83,8 @@ object PairingDiscovery {
 
                 override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                     if (done.compareAndSet(false, true) && cont.isActive) {
+                        // Failure is a terminal path too: stop discovery before resuming.
+                        stopDiscovery()
                         cont.resumeWith(
                             Result.failure(
                                 java.io.IOException("startDiscovery failed: error $errorCode")
@@ -83,15 +98,15 @@ object PairingDiscovery {
 
             nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
 
-            cont.invokeOnCancellation {
-                runCatching { nsd.stopServiceDiscovery(discoveryListener) }
-            }
+            // Cancellation path (e.g. a withTimeoutOrNull timeout cancels this coroutine).
+            cont.invokeOnCancellation { stopDiscovery() }
         }
 
     private fun resolveListener(
         cont: CancellableContinuation<Endpoint>,
         resolving: AtomicBoolean,
         done: AtomicBoolean,
+        stopDiscovery: () -> Unit,
     ) = object : NsdManager.ResolveListener {
         override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
             // Allow a later onServiceFound to try again while discovery is still running.
@@ -108,6 +123,9 @@ object PairingDiscovery {
                     resolving.set(false)
                     return
                 }
+                // Success is a terminal path: resume() does NOT fire invokeOnCancellation,
+                // so tear down discovery here or the NsdManager listener leaks forever.
+                stopDiscovery()
                 cont.resume(Endpoint(host, port))
             }
         }
