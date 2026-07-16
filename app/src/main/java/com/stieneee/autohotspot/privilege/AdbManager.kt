@@ -3,6 +3,8 @@ package com.stieneee.autohotspot.privilege
 import android.content.Context
 import android.os.Build
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbAuthenticationFailedException
+import io.github.muntashirakon.adb.AdbPairingRequiredException
 import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -146,6 +148,76 @@ object AdbManager {
                 if (!mgr.isConnected) {
                     val ok = mgr.connect(host, port)
                     if (!ok) throw java.io.IOException("ADB connect failed to $host:$port")
+                }
+                val stream: AdbStream = mgr.openStream("shell:" + command.joinToString(" "))
+                stream.use { s ->
+                    s.openInputStream().bufferedReader().readText()
+                }
+            }
+        }
+
+    /** Sentinel prefix used to mark an [autoConnect] failure caused by the device never
+     *  having been paired ([AdbPairingRequiredException]) or a revoked auth key
+     *  ([AdbAuthenticationFailedException]) — in both cases re-pairing fixes it. Callers match
+     *  on this to distinguish "needs pairing" from "wireless debugging off / endpoint not found". */
+    const val PAIRING_REQUIRED = "PAIRING_REQUIRED"
+
+    /** Sentinel prefix used to mark an [autoConnect] failure caused by adbd being unreachable:
+     *  autoConnect returned false, the mDNS discovery timed out, or the connect itself failed with
+     *  a plain connect/timeout IO error. This most likely means wireless debugging is off / not
+     *  advertised. Only failures thrown by the autoConnect call itself are tagged with this —
+     *  unrelated bugs (e.g. a missing dex asset) must NOT be misclassified as unreachable. */
+    const val ADBD_UNREACHABLE = "ADBD_UNREACHABLE"
+
+    /**
+     * mDNS-discover the `_adb-tls-connect._tcp` endpoint and connect (TLS) to it — no host/port
+     * required. On success the shared manager is left connected for subsequent [autoShell] calls.
+     *
+     * Failures are tagged with a distinguishable sentinel prefix so callers can react precisely:
+     * - [AdbPairingRequiredException] / [AdbAuthenticationFailedException] -> [PAIRING_REQUIRED].
+     * - autoConnect returned false, timed out, or surfaced a connect IO error -> [ADBD_UNREACHABLE].
+     */
+    suspend fun autoConnect(context: Context, timeoutMs: Long = 20_000): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                // Only exceptions from the autoConnect call itself are sentinel-tagged here.
+                val ok = try {
+                    AutoHotspotAdbManager.get(context).autoConnect(context, timeoutMs)
+                } catch (e: AdbPairingRequiredException) {
+                    throw java.io.IOException("$PAIRING_REQUIRED: ${e.message}", e)
+                } catch (e: AdbAuthenticationFailedException) {
+                    // Unchecked: a previously-authorized key was revoked; re-pairing fixes it.
+                    throw java.io.IOException("$PAIRING_REQUIRED: ${e.message}", e)
+                } catch (e: InterruptedException) {
+                    // Discovery/connect timed out waiting for adbd.
+                    throw java.io.IOException("$ADBD_UNREACHABLE: ${e.message}", e)
+                } catch (e: java.util.concurrent.TimeoutException) {
+                    throw java.io.IOException("$ADBD_UNREACHABLE: ${e.message}", e)
+                } catch (e: java.io.IOException) {
+                    // Connection refused / no route surfaced by autoConnect itself.
+                    throw java.io.IOException("$ADBD_UNREACHABLE: ${e.message}", e)
+                }
+                // Returned-false (thrown outside the try so it is not re-wrapped).
+                if (!ok) throw java.io.IOException("$ADBD_UNREACHABLE: autoConnect returned false")
+                Unit
+            }
+        }
+
+    /**
+     * Ensure the shared manager is connected (running [autoConnect] first when it is not) and run
+     * [command] as a single `shell:` command line, returning combined stdout/stderr. This is the
+     * host/port-free counterpart to [shell]; a [PAIRING_REQUIRED] failure propagates unchanged.
+     */
+    suspend fun autoShell(
+        context: Context,
+        command: List<String>,
+        connectTimeoutMs: Long = 20_000,
+    ): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val mgr = AutoHotspotAdbManager.get(context)
+                if (!mgr.isConnected) {
+                    autoConnect(context, connectTimeoutMs).getOrThrow()
                 }
                 val stream: AdbStream = mgr.openStream("shell:" + command.joinToString(" "))
                 stream.use { s ->

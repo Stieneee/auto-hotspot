@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.work.*
 import com.stieneee.autohotspot.core.*
 import com.stieneee.autohotspot.data.SettingsRepository
+import com.stieneee.autohotspot.privilege.ArmCoordinator
+import com.stieneee.autohotspot.privilege.ArmState
 import com.stieneee.autohotspot.privilege.Hotspot
 import com.stieneee.autohotspot.privilege.HotspotResult
 import com.stieneee.autohotspot.privilege.NotificationFallback
@@ -36,9 +38,25 @@ class TriggerDispatcher(
             is HotspotAction.TurnOn -> {
                 val cfg = SoftApConfig(
                     settings.hotspotSsid, settings.hotspotPassword, settings.hotspotBand)
-                finalState = when (hotspot.on(cfg)) {
+                // First attempt. Ownership is only claimed when an on() call actually returns Ok.
+                var result = hotspot.on(cfg)
+                // Daemon down: try to self-arm (mDNS autoConnect + launch) and retry on() ONCE.
+                // ensureArmed() is a no-op fast path when the daemon is already up, so this only
+                // does real work when we genuinely couldn't reach it. We're inside a background
+                // broadcast window (goAsync + runBlocking, ~10s), so use a SHORT budget: a 4s
+                // connect + ~1.5s poll keeps the whole self-arm well under that window. A daemon
+                // that can't arm quickly falls through to the notification instead of blocking the
+                // receiver to death.
+                if (result is HotspotResult.Unavailable &&
+                    ArmCoordinator(context)
+                        .ensureArmed(connectTimeoutMs = 4_000, pollBudgetMs = 1_500)
+                        is ArmState.Armed) {
+                    result = hotspot.on(cfg)
+                }
+                finalState = when (result) {
                     is HotspotResult.Ok -> finalState.copy(ownedByApp = true)
                     is HotspotResult.Unavailable -> {
+                        // Still unreachable (or arm needs wireless debugging / pairing): nudge user.
                         NotificationFallback.postEnablePrompt(context)
                         finalState.copy(ownedByApp = false)
                     }

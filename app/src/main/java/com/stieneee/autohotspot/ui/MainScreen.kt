@@ -1,6 +1,5 @@
 package com.stieneee.autohotspot.ui
 
-import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import androidx.compose.foundation.layout.*
@@ -8,10 +7,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.stieneee.autohotspot.privilege.ArmState
 
 @Composable
 fun MainScreen(vm: MainViewModel = viewModel()) {
@@ -25,12 +26,9 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     ) {
         Text("Auto-Hotspot", style = MaterialTheme.typography.headlineSmall)
 
-        // --- Privilege status ---
+        // --- Privilege / arm status ---
         Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Daemon: " + if (ui.daemonRunning) "running" else "not running")
-            ui.pairingMessage?.let { Text(it) }
-            PairingForm(onPair = vm::pairAndArm)
-            Button(onClick = vm::refreshDaemon) { Text("Refresh status") }
+            StatusSection(ui, vm, ctx)
         } }
 
         // --- Hotspot config ---
@@ -66,7 +64,7 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         } }
 
         // --- Charger trigger ---
-        Card { Row(Modifier.padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Card { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Wireless charger trigger", Modifier.weight(1f))
             Switch(ui.settings.chargerTriggerEnabled, onCheckedChange = vm::setCharger)
         } }
@@ -75,7 +73,7 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         Card { Column(Modifier.padding(12.dp)) {
             Text("Car Bluetooth devices", style = MaterialTheme.typography.titleMedium)
             for ((name, mac) in bondedDevices(ctx)) {
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(mac in ui.settings.carDeviceMacs, onCheckedChange = { vm.toggleDevice(mac) })
                     Text("$name ($mac)")
                 }
@@ -84,21 +82,108 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     }
 }
 
+/**
+ * Status card body, driven by [UiState.armState]. Shows "Ready" when armed, a one-tap deep-link
+ * when wireless debugging must be turned on, and the code-only pairing section when the device
+ * is not paired.
+ */
 @Composable
-private fun PairingForm(onPair: (String, Int, String, Int) -> Unit) {
-    var host by remember { mutableStateOf("127.0.0.1") }
-    var pairPort by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    var connectPort by remember { mutableStateOf("") }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Wireless debugging → Pair device with code. Enter values below.")
-        OutlinedTextField(host, { host = it }, label = { Text("Host") })
-        OutlinedTextField(pairPort, { pairPort = it }, label = { Text("Pairing port") })
-        OutlinedTextField(code, { code = it }, label = { Text("Pairing code") })
-        OutlinedTextField(connectPort, { connectPort = it }, label = { Text("Connect port") })
-        Button(onClick = {
-            onPair(host, pairPort.toIntOrNull() ?: 0, code, connectPort.toIntOrNull() ?: 0)
-        }) { Text("Pair & arm daemon") }
+private fun StatusSection(ui: UiState, vm: MainViewModel, ctx: Context) {
+    val state = ui.armState
+    when (state) {
+        is ArmState.Armed -> {
+            Text("✓ Ready — hotspot control active", style = MaterialTheme.typography.titleMedium)
+        }
+
+        is ArmState.NeedsWirelessDebugging -> {
+            Text("Turn on Wireless debugging to finish", style = MaterialTheme.typography.titleMedium)
+            Button(onClick = { openDeveloperOptions(ctx) }) {
+                Text("Open Wireless debugging settings")
+            }
+            OutlinedButton(onClick = vm::autoArm) { Text("Re-arm") }
+        }
+
+        is ArmState.NeedsPairing -> {
+            Text("Pair this device to continue", style = MaterialTheme.typography.titleMedium)
+            PairingSection(ui, vm, ctx)
+        }
+
+        is ArmState.Failed -> {
+            Text("Could not arm the daemon", style = MaterialTheme.typography.titleMedium)
+            ui.message?.let { Text(it) }
+            OutlinedButton(onClick = vm::autoArm) { Text("Re-arm") }
+        }
+
+        null -> {
+            // autoArm() still in flight on first open.
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(20.dp))
+                Text("Checking status…")
+            }
+            // Never-paired devices land here after a Failed/NeedsPairing too, but while null we
+            // just wait; the message (if any) is still worth showing.
+        }
+    }
+
+    // Surface the latest human-readable message under every non-armed state (armed already says
+    // "Ready"). Avoid duplicating it for Failed, which prints it inline above.
+    if (state !is ArmState.Armed && state !is ArmState.Failed) {
+        ui.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/**
+ * Code-only pairing flow. "Pair device" starts mDNS discovery of the pairing endpoint so the user
+ * types only the 6-digit code once the endpoint is found.
+ */
+@Composable
+private fun PairingSection(ui: UiState, vm: MainViewModel, ctx: Context) {
+    Text(
+        "In Settings ▸ Developer options ▸ Wireless debugging, tap " +
+            "'Pair device with pairing code'.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    OutlinedButton(onClick = { openDeveloperOptions(ctx) }) { Text("Open Developer options") }
+
+    when (ui.pairing) {
+        PairingUi.Idle -> {
+            Button(onClick = vm::beginPairing) { Text("Pair device") }
+        }
+
+        PairingUi.Discovering -> {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(20.dp))
+                Text("Waiting for the Pair dialog…")
+            }
+        }
+
+        PairingUi.AwaitingCode -> {
+            var code by remember { mutableStateOf("") }
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it.filter(Char::isDigit).take(6) },
+                label = { Text("6-digit pairing code") },
+                singleLine = true,
+            )
+            Button(
+                onClick = { vm.submitPairingCode(code) },
+                enabled = code.length == 6,
+            ) { Text("Pair") }
+            // The pairing endpoint can go stale (Pair dialog closed / rotated); let the user
+            // reset discovery and start over without leaving the screen.
+            OutlinedButton(onClick = vm::cancelPairing) { Text("Restart pairing") }
+        }
+
+        PairingUi.Working -> {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(20.dp))
+                Text("Pairing…")
+            }
+            OutlinedButton(onClick = vm::cancelPairing) { Text("Cancel") }
+        }
     }
 }
 
