@@ -12,7 +12,7 @@ import java.net.Socket
 
 class HotspotDaemonClient(
     private val context: Context,
-    private val port: Int = 47837,
+    private val port: Int = DaemonLauncher.PORT,
 ) : Hotspot {
 
     private val token: String = DaemonToken.get(context)

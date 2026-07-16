@@ -5,7 +5,9 @@ import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -18,13 +20,26 @@ class DaemonLauncher(private val context: Context) {
     private val appContext = context.applicationContext
 
     /**
-     * True once the daemon's loopback TCP socket is accepting connections. A plain successful
-     * connect is a sufficient liveness signal (loopback works with Wi-Fi off).
+     * True only when OUR daemon (the one holding the current token) is answering on the loopback
+     * socket. A bare TCP connect is not sufficient: a STALE daemon holding the port with an OLD
+     * token (e.g. after an app data-clear regenerated the token) would accept the connection yet
+     * reject every real request with `ERR unauthorized`, making the app falsely report "Ready".
+     * So we authenticate: send `<token>\tSTATUS` and require a non-`ERR unauthorized` reply.
      */
     suspend fun isDaemonRunning(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            Socket().use { it.connect(InetSocketAddress("127.0.0.1", PORT), 500) }
-            true
+            val token = DaemonToken.get(appContext)
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", PORT), 800)
+                sock.soTimeout = 800
+                sock.getOutputStream().apply {
+                    write("$token\tSTATUS\n".toByteArray())
+                    flush()
+                }
+                val reply = BufferedReader(InputStreamReader(sock.getInputStream())).readLine()
+                // ON / OFF / ERR_UNSUPPORTED — anything except an auth rejection — means it's ours.
+                reply != null && reply != "ERR unauthorized"
+            }
         }.getOrDefault(false)
     }
 
@@ -93,12 +108,6 @@ class DaemonLauncher(private val context: Context) {
     }
 
     /**
-     * Shell line that stages the dex where the shell UID can read it. ~7KB dex -> ~9.5KB base64,
-     * well under MAX_ARG_STRLEN (128KB), so a single-line `base64 -d` is safe.
-     */
-    private fun stageCommand(): String = "echo $dexBase64 | base64 -d > $DEX_PATH"
-
-    /**
      * Stage the dex AND launch the daemon in ONE shell command / one ADB stream. Doing this as two
      * separate openStream() calls on the same libadb connection made the second (launch) stream fail
      * with "Stream closed" on-device, so the daemon never started. The trailing `sleep 1` keeps the
@@ -112,23 +121,9 @@ class DaemonLauncher(private val context: Context) {
             "$DAEMON_MAIN $token </dev/null >/dev/null 2>&1 & sleep 1"
     }
 
-    /**
-     * Shell line that launches the daemon detached under the shell UID, passing the shared token as
-     * the first program argument (args[0]) — the daemon enforces token auth against it, so omitting
-     * it would leave the daemon unauthenticatable.
-     */
-    private fun launchCommand(): String {
-        val token = DaemonToken.get(appContext)
-        // `setsid` fully detaches the daemon into its own session so it SURVIVES the ADB shell
-        // stream closing. `nohup ... &` alone is not enough: when libadb closes the wireless
-        // `shell:` stream, adbd kills the shell's process group and takes the daemon with it
-        // (verified on-device — the daemon died the instant pairing/arm finished). Redirect stdin
-        // from /dev/null too so nothing keeps the stream open.
-        return "CLASSPATH=$DEX_PATH setsid app_process /system/bin " +
-            "$DAEMON_MAIN $token </dev/null >/dev/null 2>&1 & sleep 1"
-    }
-
     companion object {
+        // Must match DaemonMain.PORT in the daemon module (separate module — can't share a
+        // constant, so both sides keep the literal in sync).
         const val PORT = 47837
         private const val DEX_ASSET = "hotspot-daemon.dex"
         private const val DEX_PATH = "/data/local/tmp/hotspot-daemon.dex"

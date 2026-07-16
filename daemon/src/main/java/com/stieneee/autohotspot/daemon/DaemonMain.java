@@ -20,11 +20,21 @@ import java.util.concurrent.TimeUnit;
 public final class DaemonMain {
     // Loopback TCP port the daemon listens on. SELinux permits untrusted_app -> loopback TCP
     // (unlike abstract unix sockets, where connectto is denied to our app on enforcing devices).
+    // NOTE: must match DaemonLauncher.PORT in the app module (separate module, can't share a
+    // constant; kept as a literal on both sides).
     private static final int PORT = 47837;
+
+    // Hard cap on the request line: any app on the device can connect over loopback, so a
+    // malicious client could otherwise stream bytes with no newline to exhaust memory. A real
+    // request (<token>\tSTART\tssid\tpass\tband, or the tiny <token>\tSTATUS) is far under 8 KB.
+    private static final int MAX_REQUEST_BYTES = 8192;
 
     // Shared secret the app must present on every request. TCP cannot read the peer UID
     // (SO_PEERCRED is unix-socket only), so a token replaces the old UID-based auth.
     private static String expectedToken = "";
+
+    // Signals that the request line exceeded MAX_REQUEST_BYTES with no newline.
+    private static final class RequestTooLongException extends Exception {}
 
     public static void main(String[] args) throws Exception {
         if (args != null && args.length >= 1 && args[0] != null) {
@@ -36,45 +46,63 @@ public final class DaemonMain {
         ServerSocket server = new ServerSocket();
         server.setReuseAddress(true);
         server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT));
+        // One short-lived thread per connection: the accept loop stays tight (accept -> spawn ->
+        // loop) so a single slow/malicious client (connect and send nothing until soTimeout, or a
+        // no-newline byte flood) can't block real requests. The worker body is fully wrapped so no
+        // exception ever escapes the thread, and the socket is always closed in finally.
         while (true) {
-            Socket client = server.accept();
-            try {
-                handle(client);
-            } catch (Exception ignored) {
-            } finally {
-                try { client.close(); } catch (Exception ignored) {}
-            }
+            final Socket client = server.accept();
+            Thread worker = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        handle(client);
+                    } catch (Throwable ignored) {
+                        // Never let an exception escape the worker thread.
+                    } finally {
+                        try { client.close(); } catch (Exception ignored) {}
+                    }
+                }
+            });
+            worker.setDaemon(true);
+            worker.start();
         }
     }
 
     private static void handle(Socket client) throws Exception {
         client.setSoTimeout(8000);
-        BufferedReader in = new BufferedReader(
-                new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+        InputStream rawIn = client.getInputStream();
         OutputStream out = client.getOutputStream();
         String response;
         try {
             // Request line: <token>\t<command>. The command may itself contain tabs
-            // (e.g. START\tssid\t...), so split only on the FIRST tab.
-            String line = in.readLine();
+            // (e.g. START\tssid\t...), so split only on the FIRST tab. Read with a hard byte
+            // cap so a no-newline flood can't grow memory.
+            String line;
+            try {
+                line = readBoundedLine(rawIn, MAX_REQUEST_BYTES);
+            } catch (RequestTooLongException tooLong) {
+                writeLine(out, "ERR too long");
+                return;
+            }
             if (line == null) {
-                response = "ERR empty";
-                out.write((response + "\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
+                writeLine(out, "ERR empty");
                 return;
             }
             int i = line.indexOf('\t');
             if (i < 0) {
-                response = "ERR bad request";
-                out.write((response + "\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
+                writeLine(out, "ERR bad request");
                 return;
             }
             String token = line.substring(0, i);
             String command = line.substring(i + 1);
-            if (!expectedToken.equals(token)) {
-                out.write(("ERR unauthorized\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
+            // Constant-time compare: any app can probe this over loopback, so a byte-by-byte
+            // String.equals would leak the token via response timing. MessageDigest.isEqual is
+            // constant-time on modern Android. Checked BEFORE any command dispatch.
+            if (!java.security.MessageDigest.isEqual(
+                    expectedToken.getBytes(StandardCharsets.UTF_8),
+                    token.getBytes(StandardCharsets.UTF_8))) {
+                writeLine(out, "ERR unauthorized");
                 return;
             }
 
@@ -101,8 +129,46 @@ public final class DaemonMain {
             String msg = e.getMessage();
             response = "ERR " + firstLine(msg == null ? e.getClass().getSimpleName() : msg);
         }
+        writeLine(out, response);
+    }
+
+    // Write exactly one '\n'-terminated reply and flush.
+    private static void writeLine(OutputStream out, String response) throws java.io.IOException {
         out.write((response + "\n").getBytes(StandardCharsets.UTF_8));
         out.flush();
+    }
+
+    // Read one '\n'-terminated line, capped at maxBytes. Returns the line (trailing \r/\n
+    // stripped), or null on EOF before any byte was read (matches BufferedReader.readLine).
+    // Throws RequestTooLongException if maxBytes is reached before a newline, so a client that
+    // streams bytes without a newline can't grow our memory unbounded.
+    private static String readBoundedLine(InputStream in, int maxBytes)
+            throws java.io.IOException, RequestTooLongException {
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream(256);
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') {
+                return decodeLine(buf);
+            }
+            if (buf.size() >= maxBytes) {
+                throw new RequestTooLongException();
+            }
+            buf.write(c);
+        }
+        // EOF: null if nothing was read, otherwise the partial line collected so far.
+        if (buf.size() == 0) {
+            return null;
+        }
+        return decodeLine(buf);
+    }
+
+    private static String decodeLine(java.io.ByteArrayOutputStream buf) {
+        byte[] b = buf.toByteArray();
+        int len = b.length;
+        if (len > 0 && b[len - 1] == '\r') {
+            len--;
+        }
+        return new String(b, 0, len, StandardCharsets.UTF_8);
     }
 
     private static String start(String ssid, String sec, String pass, String band) throws Exception {
