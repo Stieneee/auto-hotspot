@@ -27,6 +27,15 @@ Crucially, it toggles the hotspot **you already configured in Settings** — sam
 
 Other phones/Android versions *should* work but haven't been tested — see [Contributing](#contributing).
 
+## 🛑 Wait — does your phone already do this? (then just use that!)
+
+Before you build anything, check whether your phone already ships with a good-enough version. If it does, **use it — it's less hassle than this app.**
+
+- **Google Pixel / most Android — "Instant Hotspot" (a.k.a. Instant Tethering).** Your phone auto-turns-on its hotspot when one of *your own* devices (a Chromebook or Android tablet signed into the same Google account) needs internet. Zero setup, fully baked in.
+- **Samsung Galaxy — "Auto Hotspot."** Settings ▸ Connections ▸ Mobile Hotspot and Tethering ▸ Auto Hotspot. Same idea, for devices on your Samsung account / family group.
+
+**The catch — and the reason this app exists:** those built-in features only trigger for *your own signed-in gadgets*. A **Tesla can't sign into your Google or Samsung account**, so it will never wake your hotspot on its own. This app triggers on the things a car actually gives you — a **Bluetooth connection** or the phone hitting a **wireless charger** — so it works for a car (or anything else that isn't a signed-in Google/Samsung device). If all you want is "my laptop auto-connects to my phone," close this tab and go enable the built-in feature. 😄
+
 ## How the sausage is made (the no-root magic)
 
 Toggling the hotspot needs a privilege normal apps aren't allowed to have. On a **rooted** phone this is easy; this app is for the other 99% of us. Instead it borrows the Android **shell** user's privileges the same way [Shizuku](https://shizuku.rikka.app/) does — but self-contained, with no second app to install:
