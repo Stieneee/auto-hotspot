@@ -29,12 +29,12 @@ Other phones/Android versions *should* work but haven't been tested — see [Con
 
 ## 🛑 Wait — does your phone already do this? (then just use that!)
 
-Before you build anything, check whether your phone already ships with a good-enough version. If it does, **use it — it's less hassle than this app.**
+Before you build anything, check whether your phone already handles it. If it does, **use it — it's way less hassle than this app.**
 
-- **Google Pixel / most Android — "Instant Hotspot" (a.k.a. Instant Tethering).** Your phone auto-turns-on its hotspot when one of *your own* devices (a Chromebook or Android tablet signed into the same Google account) needs internet. Zero setup, fully baked in.
-- **Samsung Galaxy — "Auto Hotspot."** Settings ▸ Connections ▸ Mobile Hotspot and Tethering ▸ Auto Hotspot. Same idea, for devices on your Samsung account / family group.
+- **📱 Samsung Galaxy — YES, and it's perfect for this. Just use it.** Samsung's **Modes and Routines** (Settings ▸ Modes and Routines) does *exactly* what this app does, natively: add a routine with an **IF** trigger of **Bluetooth device → [your car] → Connected**, and a **THEN** action of **turn on Mobile Hotspot** (it turns back off on disconnect). Samsung's own privileged API is allowed to flip the hotspot, so there's **no root and no extra apps**. If you own a Samsung, stop reading and go set that up — you don't need this project.
+- **Google — "Instant Hotspot" / "Instant Tethering."** Auto-enables your hotspot for your *own* signed-in devices (a Chromebook or Android tablet on the same Google account). Handy, but it only triggers for your gadgets — not a car.
 
-**The catch — and the reason this app exists:** those built-in features only trigger for *your own signed-in gadgets*. A **Tesla can't sign into your Google or Samsung account**, so it will never wake your hotspot on its own. This app triggers on the things a car actually gives you — a **Bluetooth connection** or the phone hitting a **wireless charger** — so it works for a car (or anything else that isn't a signed-in Google/Samsung device). If all you want is "my laptop auto-connects to my phone," close this tab and go enable the built-in feature. 😄
+**The catch — and the reason this project exists:** stock Android (Pixel and friends) has **no built-in way to turn on the hotspot from a plain Bluetooth connection.** Google did a "hotspot API lockdown" a few versions back, so even automation apps like **Tasker or MacroDroid can't flip it anymore** without borrowing shell/root privileges — the usual no-root recipe is *Shizuku + a plugin like Delta + Tasker*, i.e. three apps and a paid automation tool. This project bundles that whole privilege dance into **one self-contained app — no Shizuku, no Tasker, no root** — triggered by your **car's Bluetooth** or a **wireless charger**. A Tesla can't sign into your Google account, and a Pixel can't toggle its hotspot from Bluetooth on its own... so, here we are. 😄
 
 ## How the sausage is made (the no-root magic)
 
