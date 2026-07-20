@@ -7,6 +7,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.stieneee.autohotspot.App
+import com.stieneee.autohotspot.core.ActivityEventType
+import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.ui.MainActivity
 
 /**
@@ -18,6 +20,8 @@ import com.stieneee.autohotspot.ui.MainActivity
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+
+        ActivityLog.log(context, ActivityEventType.SYSTEM, "Device rebooted — re-arm needed")
 
         val open = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

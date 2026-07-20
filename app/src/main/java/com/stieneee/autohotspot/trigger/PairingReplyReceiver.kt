@@ -4,6 +4,8 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.stieneee.autohotspot.core.ActivityEventType
+import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.privilege.AdbManager
 import com.stieneee.autohotspot.privilege.ArmCoordinator
 import com.stieneee.autohotspot.privilege.ArmState
@@ -29,6 +31,7 @@ class PairingReplyReceiver : BroadcastReceiver() {
             ?.trim()
 
         if (code.isNullOrBlank()) {
+            ActivityLog.log(context, ActivityEventType.PAIRING, "Pairing: no code entered")
             PairingNotification.update(
                 context,
                 "No code entered — tap Enter code and type the 6 digits.",
@@ -41,6 +44,7 @@ class PairingReplyReceiver : BroadcastReceiver() {
         Thread {
             try {
                 runBlocking {
+                    ActivityLog.log(appContext, ActivityEventType.PAIRING, "Pairing…")
                     PairingNotification.update(appContext, "Pairing…")
 
                     // The pair dialog is still foreground right now, so it's advertising and
@@ -50,6 +54,7 @@ class PairingReplyReceiver : BroadcastReceiver() {
                         .discoverPairingEndpoint(appContext, 10_000)
                         .getOrNull()
                     if (ep == null) {
+                        ActivityLog.log(appContext, ActivityEventType.PAIRING, "Pairing failed: service not found")
                         PairingNotification.update(
                             appContext,
                             "Couldn't find the pairing service. Make sure the 'Pair device with " +
@@ -61,6 +66,7 @@ class PairingReplyReceiver : BroadcastReceiver() {
                     val pr = AdbManager.pair(appContext, ep.host, ep.port, code)
                     if (pr.isFailure) {
                         val msg = pr.exceptionOrNull()?.message ?: "unknown error"
+                        ActivityLog.log(appContext, ActivityEventType.PAIRING, "Pairing failed: wrong or expired code")
                         PairingNotification.update(
                             appContext,
                             "Pairing failed (wrong or expired code). Reopen the pair dialog and " +
@@ -70,6 +76,7 @@ class PairingReplyReceiver : BroadcastReceiver() {
                     }
 
                     // Pairing succeeded — the hard part. Arming is best-effort from here.
+                    ActivityLog.log(appContext, ActivityEventType.PAIRING, "Paired successfully")
                     PairingNotification.update(appContext, "Paired ✓ — arming…")
                     val st = ArmCoordinator(appContext).ensureArmed(connectTimeoutMs = 8000)
                     if (st is ArmState.Armed) {

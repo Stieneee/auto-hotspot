@@ -3,6 +3,7 @@ package com.stieneee.autohotspot.trigger
 import android.content.Context
 import androidx.work.*
 import com.stieneee.autohotspot.core.*
+import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.data.SettingsRepository
 import com.stieneee.autohotspot.privilege.ArmCoordinator
 import com.stieneee.autohotspot.privilege.ArmState
@@ -19,6 +20,7 @@ class TriggerDispatcher(
     private val offTimerWork = "off_timer"
 
     suspend fun onEvent(event: TriggerEvent) {
+        ActivityLog.log(context, ActivityEventType.TRIGGER, triggerText(event))
         val settings = repo.current()
         // Only query the daemon when the event could turn the hotspot ON. For a
         // clearing event the reduce path never needs current hotspot state, so we
@@ -51,20 +53,34 @@ class TriggerDispatcher(
                     ArmCoordinator(context)
                         .ensureArmed(connectTimeoutMs = 4_000, pollBudgetMs = 1_500)
                         is ArmState.Armed) {
+                    ActivityLog.log(context, ActivityEventType.ARM, "Re-armed daemon for trigger")
                     result = hotspot.on(cfg)
                 }
                 finalState = when (result) {
-                    is HotspotResult.Ok -> finalState.copy(ownedByApp = true)
+                    is HotspotResult.Ok -> {
+                        ActivityLog.log(context, ActivityEventType.HOTSPOT, "Hotspot turned on (saved config)")
+                        finalState.copy(ownedByApp = true)
+                    }
                     is HotspotResult.Unavailable -> {
                         // Still unreachable (or arm needs wireless debugging / pairing): nudge user.
+                        ActivityLog.log(context, ActivityEventType.HOTSPOT, "Hotspot on failed — showed enable notification")
                         NotificationFallback.postEnablePrompt(context)
                         finalState.copy(ownedByApp = false)
                     }
-                    is HotspotResult.Error -> finalState.copy(ownedByApp = false)
+                    is HotspotResult.Error -> {
+                        ActivityLog.log(context, ActivityEventType.HOTSPOT, "Hotspot on error: ${result.msg}")
+                        finalState.copy(ownedByApp = false)
+                    }
                 }
             }
-            is HotspotAction.StartOffTimer -> scheduleOffTimer(a.delayMinutes)
-            is HotspotAction.CancelOffTimer -> cancelOffTimer()
+            is HotspotAction.StartOffTimer -> {
+                ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer started (${a.delayMinutes} min)")
+                scheduleOffTimer(a.delayMinutes)
+            }
+            is HotspotAction.CancelOffTimer -> {
+                ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer cancelled")
+                cancelOffTimer()
+            }
             // reduce() never emits TurnOff/None on this path; handled for exhaustiveness.
             is HotspotAction.TurnOff -> hotspot.off()
             is HotspotAction.None -> {}
@@ -73,6 +89,7 @@ class TriggerDispatcher(
     }
 
     suspend fun onOffTimerFired() {
+        ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer fired")
         val settings = repo.current()
         val decision = StateMachine.onOffTimerFired(settings.state)
 
@@ -81,8 +98,10 @@ class TriggerDispatcher(
             is HotspotAction.TurnOff -> {
                 if (hotspot.off() is HotspotResult.Ok) {
                     // Success: persist the cleared state (owned=false, triggers empty).
+                    ActivityLog.log(context, ActivityEventType.HOTSPOT, "Hotspot turned off")
                     finalState = decision.newState
                 } else {
+                    ActivityLog.log(context, ActivityEventType.TIMER, "Hotspot off failed — retry scheduled")
                     // Daemon momentarily unavailable: do NOT clear ownership,
                     // else the hotspot is left physically ON with no owner and no
                     // timer (stuck ON). Keep ownership and re-schedule the retry.
@@ -98,6 +117,11 @@ class TriggerDispatcher(
             is HotspotAction.CancelOffTimer -> cancelOffTimer()
         }
         persist(finalState)
+    }
+
+    private fun triggerText(event: TriggerEvent): String = when (event.source) {
+        TriggerSource.BLUETOOTH -> if (event.active) "Bluetooth connected" else "Bluetooth disconnected"
+        TriggerSource.CHARGER -> if (event.active) "On wireless charger" else "Off wireless charger"
     }
 
     private suspend fun persist(state: AutoHotspotState) {

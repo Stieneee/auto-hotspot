@@ -15,11 +15,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.stieneee.autohotspot.core.ActivityEvent
 import com.stieneee.autohotspot.privilege.ArmState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun MainScreen(vm: MainViewModel = viewModel()) {
     val ui by vm.uiState.collectAsState()
+    val activity by vm.activity.collectAsState()
     val ctx = LocalContext.current
     val scroll = rememberScrollState()
 
@@ -136,6 +141,41 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
                 valueRange = 0f..30f, steps = 29,
             )
         } }
+
+        // --- Activity (collapsible log of recent events) ---
+        Card(Modifier.fillMaxWidth()) { Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            var showActivity by remember { mutableStateOf(false) }
+            Row(
+                Modifier.fillMaxWidth().clickable { showActivity = !showActivity },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Activity", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(if (showActivity) "▾" else "▸", style = MaterialTheme.typography.titleMedium)
+            }
+            if (showActivity) {
+                if (activity.isEmpty()) {
+                    Text("No activity yet.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    // Render the most recent rows directly (capped for perf) — the outer Column
+                    // already scrolls, so avoid a nested same-direction scroller here.
+                    for (e in activity.take(50)) ActivityRow(e)
+                    OutlinedButton(onClick = vm::clearActivity) { Text("Clear") }
+                }
+            }
+        } }
+    }
+}
+
+private val activityTimeFormat = SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault())
+
+@Composable
+private fun ActivityRow(e: ActivityEvent) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(activityTimeFormat.format(Date(e.epochMillis)), style = MaterialTheme.typography.bodySmall)
+        Text("${e.type.name.lowercase()} · ${e.message}", style = MaterialTheme.typography.bodyMedium)
     }
 }
 
