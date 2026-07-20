@@ -1,6 +1,8 @@
 package com.stieneee.autohotspot.privilege
 
 import android.content.Context
+import com.stieneee.autohotspot.core.ActivityEventType
+import com.stieneee.autohotspot.data.ActivityLog
 import kotlinx.coroutines.delay
 
 /**
@@ -27,7 +29,7 @@ class ArmCoordinator(context: Context) {
         connectTimeoutMs: Long = 20_000,
         pollBudgetMs: Long = 2_000,
     ): ArmState {
-        if (launcher.isDaemonRunning()) return ArmState.Armed
+        if (launcher.isDaemonRunning()) return ArmState.Armed.also { logOutcome(it) }
 
         val result = launcher.armAuto(connectTimeoutMs)
         return result.fold(
@@ -41,7 +43,18 @@ class ArmCoordinator(context: Context) {
             onFailure = { e ->
                 ArmClassifier.classify(e.message ?: "unknown")
             },
-        )
+        ).also { logOutcome(it) }
+    }
+
+    /** Record the outcome of an [ensureArmed] attempt (once per call) in the activity log. */
+    private fun logOutcome(state: ArmState) {
+        val msg = when (state) {
+            is ArmState.Armed -> "Ready — daemon armed"
+            is ArmState.NeedsWirelessDebugging -> "Needs Wireless debugging"
+            is ArmState.NeedsPairing -> "Needs pairing"
+            is ArmState.Failed -> "Arm failed: ${state.msg}"
+        }
+        ActivityLog.log(appContext, ActivityEventType.ARM, msg)
     }
 
     /**

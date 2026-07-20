@@ -3,7 +3,9 @@ package com.stieneee.autohotspot.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.stieneee.autohotspot.core.ActivityEvent
 import com.stieneee.autohotspot.core.AppSettings
+import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.data.DataStoreSettingsRepository
 import com.stieneee.autohotspot.privilege.ArmCoordinator
 import com.stieneee.autohotspot.privilege.ArmState
@@ -42,7 +44,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         e.copy(settings = s)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState())
 
+    /** Activity log for display: newest-first (storage is oldest-first). */
+    val activity: StateFlow<List<ActivityEvent>> =
+        ActivityLog.get(app).events
+            .map { it.reversed() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     init { autoArm() }
+
+    fun clearActivity() = viewModelScope.launch { ActivityLog.get(getApplication()).clear() }
 
     /** Attempt to arm the daemon with zero user input; store the resulting [ArmState]. */
     fun autoArm() = viewModelScope.launch {
