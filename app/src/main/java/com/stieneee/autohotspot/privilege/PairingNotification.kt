@@ -24,7 +24,7 @@ object PairingNotification {
     const val NOTIF_ID = 4711
     const val RESULT_KEY = "pairing_code"
 
-    private const val ICON = android.R.drawable.stat_sys_data_bluetooth
+    private val ICON = com.stieneee.autohotspot.R.drawable.ic_stat_hotspot
     private const val PROMPT =
         "Open Wireless debugging ▸ Pair device with pairing code, then type the " +
             "6-digit code here. Keep that dialog open."
