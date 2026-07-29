@@ -32,7 +32,7 @@ class BootReceiver : BroadcastReceiver() {
         val n = Notification.Builder(context, App.CHANNEL_ID)
             .setContentTitle("Auto-Hotspot needs re-enabling")
             .setContentText("Tap to turn Wireless debugging back on")
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(com.stieneee.autohotspot.R.drawable.ic_stat_hotspot)
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()

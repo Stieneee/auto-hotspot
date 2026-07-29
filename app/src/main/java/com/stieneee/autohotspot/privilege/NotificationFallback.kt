@@ -27,7 +27,7 @@ object NotificationFallback {
             .setContentTitle(prompt.title)
             .setContentText(prompt.text)
             .setStyle(Notification.BigTextStyle().bigText(prompt.text))
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(com.stieneee.autohotspot.R.drawable.ic_stat_hotspot)
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
