@@ -29,6 +29,30 @@ interface LocalAdb {
     }
 }
 
+/**
+ * Reuses a helper that already answers with the current token, otherwise rotates the token and
+ * launches a new one.
+ *
+ * A token only ever reaches the adb peer that launched the helper holding it. A fake peer on the
+ * port cannot start a shell-uid helper, so a helper answering with the current token was launched
+ * through the real adbd and that token was never shown to anyone else. A fresh token is used for
+ * every launch, so a fake peer that captured one learns nothing that works later. Reuse also
+ * covers a helper left over from a session where the owner's own debugging kept adbd up, which
+ * would otherwise hold the helper port against the new launch.
+ */
+internal suspend fun launchOrReuseHelper(
+    helperAnswers: suspend () -> Boolean,
+    rotateToken: () -> Unit,
+    launch: suspend () -> Result<Unit>,
+): LaunchResult {
+    if (helperAnswers()) return LaunchResult.Ok
+    rotateToken()
+    return launch().fold(
+        onSuccess = { LaunchResult.Ok },
+        onFailure = { LaunchResult.Failed(it.message ?: it.toString()) },
+    )
+}
+
 class LibadbLocalAdb(context: Context) : LocalAdb {
     private val appContext = context.applicationContext
 
@@ -65,12 +89,11 @@ class LibadbLocalAdb(context: Context) : LocalAdb {
         } catch (e: Exception) {
             return@withContext LaunchResult.Failed(e.message ?: e.toString())
         }
-        // Fresh token per launch: the launch command carries it, and the peer on the port
-        // may not be a real adbd.
-        DaemonToken.rotate(appContext)
-        DaemonLauncher(appContext).arm(HOST, LocalAdb.ADB_PORT).fold(
-            onSuccess = { LaunchResult.Ok },
-            onFailure = { LaunchResult.Failed(it.message ?: it.toString()) },
+        val launcher = DaemonLauncher(appContext)
+        launchOrReuseHelper(
+            helperAnswers = { launcher.isDaemonRunning() },
+            rotateToken = { DaemonToken.rotate(appContext) },
+            launch = { launcher.arm(HOST, LocalAdb.ADB_PORT) },
         )
     }
 
