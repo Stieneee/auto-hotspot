@@ -9,6 +9,7 @@ import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
 import com.stieneee.autohotspot.privilege.PrivilegedSession
 import com.stieneee.autohotspot.privilege.SetupCoordinator
 import com.stieneee.autohotspot.privilege.SetupOutcome
+import kotlinx.coroutines.CancellationException
 
 object SetupWork {
     /** One background check: crash recovery, then set-up, then key keep-fresh if due. */
@@ -37,6 +38,8 @@ class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 // The connect itself refreshes the key, so an empty session is enough.
                 refreshKey = { session.run { } },
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("SetupWorker", "Background set-up check failed", e)
         }
