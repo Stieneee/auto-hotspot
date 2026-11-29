@@ -235,6 +235,42 @@ debugging" state in day-to-day use.
 
 Install the new build and pair once (the current pairing has expired).
 
+## Changes made during implementation
+
+These refine the design above; where they differ, this section wins.
+
+- **Helper token is per launch.** A fresh token is generated immediately
+  before each helper launch, so a token read by anything pretending to be
+  adbd on `127.0.0.1:5555` is worthless. A helper that still answers with
+  the current token is reused rather than relaunched.
+- **The helper exits at the end of each session.** It gained an
+  authenticated `EXIT` command; session clean-up sends it first. This
+  changes the helper module, which section 1 said would stay as it was.
+- **A stale "session in progress" record means the session owns the
+  switch**, whatever the port check says, so a crash mid-session cannot
+  leave USB debugging on for the next session to inherit.
+- **Deadlines.** adb calls are blocking and cannot be interrupted, so the
+  adb work of a session (30 s) and of set-up (120 s, plus 15 s rollback and
+  5 s disconnect) runs detached and is abandoned at its deadline; clean-up
+  runs regardless.
+- **The listener fails closed.** Set-up reads the loopback-only property
+  back and sends nothing unless it matches. After the restart it requires
+  that port 5555 is refused on every non-loopback address of the phone;
+  anything else counts as exposed. On exposure, or on any failure after TCP
+  mode was requested, it drops TCP mode again (`usb:`) before switching
+  Wireless debugging off, and it never removes the loopback restriction.
+  A one-way gate ensures an abandoned set-up cannot request TCP mode later.
+- **Ownership is kept on failure.** A failed or skipped session never
+  clears "the app owns the hotspot"; only a successful switch-on sets it.
+  A second trigger while one is already active opens no session at all.
+- **Late dialog answer with the app open.** The decision uses the stored
+  refusal before clearing it, so Wireless debugging is still switched off.
+- **Pairing hands set-up to background work**, which updates the pairing
+  notification with the result, because set-up can outlast the pairing
+  broadcast window.
+- **Log text is fixed wording**; failure detail from the adb library is
+  never written to the activity log.
+
 ## Verification
 
 Pure logic is unit-tested on the JVM, as elsewhere in the project: the
@@ -269,6 +305,16 @@ On the phone, in this order:
   for as long as the owner has debugging on for their own use.
 - A compliance tool that samples the USB debugging setting could catch it
   on during a session.
+- Another app on the phone can listen on the app's loopback ports while
+  adbd or the helper is down. It cannot gain control of the hotspot that
+  way (tokens are per launch), but it can stop a switch from working.
+- The known-network fingerprint is not a security boundary. Another network
+  can hand out the same gateway, prefix and DNS servers. It only decides
+  whether the app tries unattended; what protects the phone is Android's own
+  per-access-point trust for Wireless debugging and the adb key check. A
+  lookalike network that also clones a trusted access point could cause
+  Wireless debugging to be on for the seconds of a set-up attempt, still
+  behind the key check.
 
 ## Left to the builder
 
