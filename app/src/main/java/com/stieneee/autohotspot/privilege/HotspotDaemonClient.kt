@@ -15,10 +15,10 @@ class HotspotDaemonClient(
     private val port: Int = DaemonLauncher.PORT,
 ) : Hotspot {
 
-    private val token: String = DaemonToken.get(context)
-
     private suspend fun exchange(request: String): String? = withContext(Dispatchers.IO) {
         runCatching {
+            // Read per call: the token is rotated at every helper launch.
+            val token = DaemonToken.get(context)
             Socket().use { sock ->
                 sock.connect(InetSocketAddress("127.0.0.1", port), 3000)
                 sock.soTimeout = 3000

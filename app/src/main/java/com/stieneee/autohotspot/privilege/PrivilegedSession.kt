@@ -42,15 +42,20 @@ class PrivilegedSession(
     override suspend fun <T> run(block: suspend (Hotspot) -> T): SessionResult<T> =
         PrivilegeLock.mutex.withLock {
             if (!switches.hasPermission()) return@withLock SessionResult.NeedsPairing
-            if (!ReadinessPolicy.isPrimed(store.current(), switches.bootCount())) {
+            val initial = store.current()
+            if (!ReadinessPolicy.isPrimed(initial, switches.bootCount())) {
                 return@withLock SessionResult.NotPrimed
             }
             var owned = false
             try {
-                owned = !adb.portOpen()
+                // A stale in-progress record means an earlier session of ours switched it on and
+                // died, so an open port is ours to switch off.
+                owned = initial.sessionInProgress || !adb.portOpen()
                 if (owned) {
                     store.update { it.copy(sessionInProgress = true) }
-                    switches.setUsbDebugging(true)
+                    if (!switches.setUsbDebugging(true)) {
+                        return@withLock SessionResult.Failed("could not switch USB debugging on")
+                    }
                     if (!adb.awaitPort(open = true, PORT_UP_BUDGET_MS)) {
                         store.update { it.copy(primedBootCount = null) }
                         return@withLock SessionResult.NotPrimed

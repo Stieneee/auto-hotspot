@@ -23,11 +23,13 @@ private class FakeSwitches : DebugSwitches {
     var boot = 1
     val usbWrites = mutableListOf<Boolean>()
     var onUsbWrite: (Boolean) -> Unit = {}
+    var onWriteResult = true
+    var offWriteResult = true
     override fun hasPermission() = permission
     override fun setUsbDebugging(on: Boolean): Boolean {
         onUsbWrite(on)
         usbWrites += on
-        return true
+        return if (on) onWriteResult else offWriteResult
     }
     override fun setWirelessDebugging(on: Boolean) = true
     override fun wirelessDebuggingOn() = false
@@ -39,10 +41,12 @@ private class FakeAdb : LocalAdb {
     var opensAfterEnable = true
     var launch: LaunchResult = LaunchResult.Ok
     var disconnects = 0
+    val awaitOpenCalls = mutableListOf<Long>()
     val awaitClosedCalls = mutableListOf<Pair<Boolean, Long>>()
     override suspend fun portOpen() = open
     override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean {
         if (open) {
+            awaitOpenCalls += budgetMs
             if (opensAfterEnable) this.open = true
         } else {
             awaitClosedCalls += false to budgetMs
@@ -157,6 +161,30 @@ class PrivilegedSessionTest {
         store.state = primed.copy(sessionInProgress = true)
         assertTrue(session().recoverIfInterrupted())
         assertEquals(listOf(false), switches.usbWrites)
+        assertFalse(store.state.sessionInProgress)
+    }
+
+    @Test fun staleRecordWithPortOpenIsTreatedAsOwnedAndSwitchedOff() = runTest {
+        store.state = primed.copy(sessionInProgress = true)
+        adb.open = true
+        assertEquals(SessionResult.Done(1), session().run { 1 })
+        assertEquals(false, switches.usbWrites.last())
+        assertFalse(store.state.sessionInProgress)
+    }
+
+    @Test fun failedSwitchOnFailsWithoutUnpriming() = runTest {
+        switches.onWriteResult = false
+        assertTrue(session().run { 1 } is SessionResult.Failed)
+        assertEquals(1, store.state.primedBootCount)
+        assertTrue(adb.awaitOpenCalls.isEmpty())
+    }
+
+    @Test fun failedSwitchOffKeepsTheRecordForRecovery() = runTest {
+        switches.offWriteResult = false
+        session().run { 1 }
+        assertTrue(store.state.sessionInProgress)
+        switches.offWriteResult = true
+        assertTrue(session().recoverIfInterrupted())
         assertFalse(store.state.sessionInProgress)
     }
 }

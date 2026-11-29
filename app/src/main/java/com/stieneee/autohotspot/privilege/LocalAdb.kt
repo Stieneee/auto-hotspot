@@ -65,6 +65,9 @@ class LibadbLocalAdb(context: Context) : LocalAdb {
         } catch (e: Exception) {
             return@withContext LaunchResult.Failed(e.message ?: e.toString())
         }
+        // Fresh token per launch: the launch command carries it, and the peer on the port
+        // may not be a real adbd.
+        DaemonToken.rotate(appContext)
         DaemonLauncher(appContext).arm(HOST, LocalAdb.ADB_PORT).fold(
             onSuccess = { LaunchResult.Ok },
             onFailure = { LaunchResult.Failed(it.message ?: it.toString()) },

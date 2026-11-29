@@ -19,11 +19,23 @@ object DaemonToken {
 
     /** Read the persisted token, creating it on first use. Same value across calls. */
     @Synchronized
-    fun get(context: Context): String {
-        val file = File(context.applicationContext.filesDir, FILE_NAME)
-        val existing = runCatching { file.readText().trim() }.getOrNull()
-        if (!existing.isNullOrEmpty()) return existing
+    fun get(context: Context): String = readOrCreate(tokenFile(context))
 
+    /**
+     * Replace the token with a fresh one and return it. Called before each helper launch so a
+     * fake adb peer that captured an earlier launch command holds a worthless token.
+     */
+    @Synchronized
+    fun rotate(context: Context): String = rotateIn(tokenFile(context))
+
+    private fun tokenFile(context: Context) = File(context.applicationContext.filesDir, FILE_NAME)
+
+    internal fun readOrCreate(file: File): String {
+        val existing = runCatching { file.readText().trim() }.getOrNull()
+        return if (!existing.isNullOrEmpty()) existing else rotateIn(file)
+    }
+
+    internal fun rotateIn(file: File): String {
         val bytes = ByteArray(BYTES)
         SecureRandom().nextBytes(bytes)
         val token = bytes.joinToString("") { "%02x".format(it) }
