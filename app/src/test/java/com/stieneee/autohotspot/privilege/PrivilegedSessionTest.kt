@@ -2,6 +2,7 @@ package com.stieneee.autohotspot.privilege
 
 import com.stieneee.autohotspot.core.PrivilegeState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -93,6 +94,11 @@ class PrivilegedSessionTest {
         assertEquals(SessionResult.NeedsPairing, session().run { 1 })
         assertEquals(1, store.state.primedBootCount)
         assertEquals(listOf(true, false), switches.usbWrites)
+    }
+
+    @Test fun launchFailureCarriesAFixedReasonNotTheLibraryMessage() = runTest {
+        adb.launch = LaunchResult.Failed("failed to connect to /127.0.0.1 (port 5555)")
+        assertEquals(SessionResult.Failed(PrivilegedSession.ADB_UNREACHABLE), session().run { 1 })
     }
 
     @Test fun missingPermissionNeedsPairingWithoutWrites() = runTest {
@@ -224,6 +230,34 @@ class PrivilegedSessionTest {
         assertEquals(SessionResult.Failed("timed out"), r)
         advanceTimeBy(20_000)
         assertNull(store.state.lastSessionAtMs)
+    }
+
+    @Test fun busyLockFailsAfterEightSecondsWithoutWrites() = runTest {
+        PrivilegeLock.mutex.lock()
+        try {
+            assertEquals(SessionResult.Failed(PrivilegedSession.BUSY), session().run { 1 })
+            assertEquals(PrivilegedSession.LOCK_WAIT_MS, testScheduler.currentTime)
+            assertEquals(8_000L, PrivilegedSession.LOCK_WAIT_MS)
+            assertTrue(switches.usbWrites.isEmpty())
+            assertTrue(store.history.isEmpty())
+        } finally {
+            PrivilegeLock.mutex.unlock()
+        }
+    }
+
+    @Test fun lockFreedWithinTheWaitProceeds() = runTest {
+        PrivilegeLock.mutex.lock()
+        val s = session()
+        val result = async { s.run { 7 } }
+        try {
+            advanceTimeBy(5_000)
+            runCurrent()
+            assertFalse(result.isCompleted)
+        } finally {
+            PrivilegeLock.mutex.unlock()
+        }
+        assertEquals(SessionResult.Done(7), result.await())
+        assertEquals(listOf(true, false), switches.usbWrites)
     }
 
     @Test fun lockIsReleasedAfterATimeout() = runTest {

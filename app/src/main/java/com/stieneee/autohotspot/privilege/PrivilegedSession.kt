@@ -51,39 +51,47 @@ class PrivilegedSession(
     /** What the detached job hands back; the job itself never writes session state. */
     private class JobResult<T>(val result: SessionResult<T>, val portNeverOpened: Boolean = false)
 
-    override suspend fun <T> run(block: suspend (Hotspot) -> T): SessionResult<T> =
-        PrivilegeLock.mutex.withLock {
-            if (!switches.hasPermission()) return@withLock SessionResult.NeedsPairing
-            val initial = store.current()
-            if (!ReadinessPolicy.isPrimed(initial, switches.bootCount())) {
-                return@withLock SessionResult.NotPrimed
-            }
-            var owned = false
-            val launched = AtomicBoolean(false)
-            var job: Deferred<JobResult<T>>? = null
-            try {
-                // A stale in-progress record means an earlier session of ours switched it on and
-                // died, so an open port is ours to switch off.
-                owned = initial.sessionInProgress || !adb.portOpen()
-                if (owned) {
-                    store.update { it.copy(sessionInProgress = true) }
-                    if (!switches.setUsbDebugging(true)) {
-                        return@withLock SessionResult.Failed("could not switch USB debugging on")
-                    }
-                }
-                val started = workScope.async { work(owned, launched, block) }
-                job = started
-                // Blocking adb calls ignore cancellation, so the job is abandoned, not awaited.
-                val outcome = withTimeoutOrNull(SESSION_DEADLINE_MS) { started.await() }
-                    ?: return@withLock SessionResult.Failed("timed out")
-                if (outcome.portNeverOpened) store.update { it.copy(primedBootCount = null) }
-                if (outcome.result is SessionResult.Done) store.update { it.copy(lastSessionAtMs = now()) }
-                outcome.result
-            } finally {
-                job?.cancel()
-                withContext(NonCancellable) { cleanUp(owned, launched.get()) }
-            }
+    /**
+     * Waits at most [LOCK_WAIT_MS] for set-up or another session to finish; a trigger runs inside
+     * a broadcast window, and outlasting it gets the process killed. Busy touches nothing.
+     */
+    override suspend fun <T> run(block: suspend (Hotspot) -> T): SessionResult<T> {
+        withTimeoutOrNull(LOCK_WAIT_MS) { PrivilegeLock.mutex.lock() } ?: return SessionResult.Failed(BUSY)
+        try {
+            return runLocked(block)
+        } finally {
+            PrivilegeLock.mutex.unlock()
         }
+    }
+
+    private suspend fun <T> runLocked(block: suspend (Hotspot) -> T): SessionResult<T> {
+        if (!switches.hasPermission()) return SessionResult.NeedsPairing
+        val initial = store.current()
+        if (!ReadinessPolicy.isPrimed(initial, switches.bootCount())) return SessionResult.NotPrimed
+        var owned = false
+        val launched = AtomicBoolean(false)
+        var job: Deferred<JobResult<T>>? = null
+        try {
+            // A stale in-progress record means an earlier session of ours switched it on and
+            // died, so an open port is ours to switch off.
+            owned = initial.sessionInProgress || !adb.portOpen()
+            if (owned) {
+                store.update { it.copy(sessionInProgress = true) }
+                if (!switches.setUsbDebugging(true)) return SessionResult.Failed(USB_ON_FAILED)
+            }
+            val started = workScope.async { work(owned, launched, block) }
+            job = started
+            // Blocking adb calls ignore cancellation, so the job is abandoned, not awaited.
+            val outcome = withTimeoutOrNull(SESSION_DEADLINE_MS) { started.await() }
+                ?: return SessionResult.Failed(TIMED_OUT)
+            if (outcome.portNeverOpened) store.update { it.copy(primedBootCount = null) }
+            if (outcome.result is SessionResult.Done) store.update { it.copy(lastSessionAtMs = now()) }
+            return outcome.result
+        } finally {
+            job?.cancel()
+            withContext(NonCancellable) { cleanUp(owned, launched.get()) }
+        }
+    }
 
     private suspend fun <T> work(
         owned: Boolean,
@@ -96,7 +104,8 @@ class PrivilegedSession(
             }
             when (val launch = adb.connectAndLaunchHelper()) {
                 LaunchResult.Unauthorised -> return JobResult(SessionResult.NeedsPairing)
-                is LaunchResult.Failed -> return JobResult(SessionResult.Failed(launch.msg))
+                // The library's message can carry addresses; callers get a fixed reason.
+                is LaunchResult.Failed -> return JobResult(SessionResult.Failed(ADB_UNREACHABLE))
                 LaunchResult.Ok -> launched.set(true)
             }
             return JobResult(SessionResult.Done(block(hotspot)))
@@ -141,6 +150,13 @@ class PrivilegedSession(
     }
 
     companion object {
+        /** A trigger runs inside a broadcast window, so it never waits long for set-up. */
+        const val LOCK_WAIT_MS = 8_000L
+        const val BUSY = "busy"
+        const val TIMED_OUT = "timed out"
+        const val USB_ON_FAILED = "could not switch USB debugging on"
+        const val ADB_UNREACHABLE = "could not reach adb"
+        const val PORT_DID_NOT_OPEN = "debugging port did not open"
         const val PORT_UP_BUDGET_MS = 3_000L
         const val PORT_DOWN_BUDGET_MS = 2_000L
         const val SESSION_DEADLINE_MS = 30_000L

@@ -4,6 +4,7 @@ import com.stieneee.autohotspot.core.*
 import com.stieneee.autohotspot.privilege.Hotspot
 import com.stieneee.autohotspot.privilege.HotspotResult
 import com.stieneee.autohotspot.privilege.HotspotSessions
+import com.stieneee.autohotspot.privilege.PrivilegedSession
 import com.stieneee.autohotspot.privilege.SessionResult
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -107,6 +108,26 @@ class TriggerFlowTest {
         val out = TriggerFlow.onEvent(AutoHotspotState(emptySet(), true), bt(true), 5, cfg, sessions)
         assertTrue(out.state.ownedByApp)
     }
+
+    @Test fun busyFailureUsesFixedWording() {
+        assertEquals("Hotspot on failed — Auto-Hotspot was busy (8.0 s)",
+            onFailedLine(SessionResult.Failed(PrivilegedSession.BUSY), "8.0 s"))
+        assertEquals("Hotspot off failed — Auto-Hotspot was busy (8.0 s), retry scheduled",
+            offFailedLine(SessionResult.Failed(PrivilegedSession.BUSY), "8.0 s"))
+    }
+
+    @Test fun failureLinesNeverCarryTheLibraryMessage() {
+        val raw = SessionResult.Failed("java.net.ConnectException: failed to connect to /10.0.0.2 (port 5555)")
+        assertEquals("Hotspot on failed — unexpected error (1.0 s)", onFailedLine(raw, "1.0 s"))
+        assertEquals("Hotspot on failed — could not reach adb (1.0 s)",
+            onFailedLine(SessionResult.Failed(PrivilegedSession.ADB_UNREACHABLE), "1.0 s"))
+        assertEquals("Hotspot on failed — timed out (1.0 s)",
+            onFailedLine(SessionResult.Failed(PrivilegedSession.TIMED_OUT), "1.0 s"))
+        assertEquals("Hotspot on failed — needs pairing (1.0 s)", onFailedLine(SessionResult.NeedsPairing, "1.0 s"))
+    }
+
+    @Test fun offFailureWithoutASessionFailureKeepsThePlainLine() =
+        assertEquals("Hotspot off failed (1.0 s), retry scheduled", offFailedLine(null, "1.0 s"))
 
     @Test fun hotspotAlreadyOnKeepsPriorOwnership() = runTest {
         hotspot.status = HotspotState.ON

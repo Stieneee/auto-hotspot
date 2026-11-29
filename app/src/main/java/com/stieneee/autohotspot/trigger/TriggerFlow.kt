@@ -1,5 +1,6 @@
 package com.stieneee.autohotspot.trigger
 
+import com.stieneee.autohotspot.core.AppSettings
 import com.stieneee.autohotspot.core.AutoHotspotState
 import com.stieneee.autohotspot.core.HotspotAction
 import com.stieneee.autohotspot.core.HotspotState
@@ -8,7 +9,10 @@ import com.stieneee.autohotspot.core.StateMachine
 import com.stieneee.autohotspot.core.TriggerEvent
 import com.stieneee.autohotspot.privilege.HotspotResult
 import com.stieneee.autohotspot.privilege.HotspotSessions
+import com.stieneee.autohotspot.privilege.PrivilegedSession
 import com.stieneee.autohotspot.privilege.SessionResult
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * What one trigger event decided and did. [session] is null when no session was opened; its value
@@ -20,8 +24,64 @@ data class OnOutcome(
     val session: SessionResult<HotspotResult?>?,
 )
 
+/** What one off-timer firing did. [session] is null when no session was opened. */
+data class OffOutcome(
+    val state: AutoHotspotState,
+    val retry: Boolean,
+    val session: SessionResult<HotspotResult>? = null,
+)
+
+/**
+ * Serialises trigger handling process-wide: each event reads the stored state, may run a
+ * multi-second session, then writes. Two events interleaving would overwrite each other.
+ */
+object TriggerLock {
+    val mutex = Mutex()
+}
+
 /** Pure decide-and-act logic for triggers, kept free of Android so it is unit-testable. */
 object TriggerFlow {
+
+    /**
+     * The whole read → decide → act → persist sequence for one event, under [lock]. [report] runs
+     * under the lock too, after [save], so off-timer scheduling keeps the events' order.
+     */
+    suspend fun handleEvent(
+        event: TriggerEvent,
+        load: suspend () -> AppSettings,
+        sessions: HotspotSessions,
+        save: suspend (AutoHotspotState) -> Unit,
+        report: suspend (OnOutcome, tookMs: Long) -> Unit = { _, _ -> },
+        elapsedMs: () -> Long = { 0L },
+        lock: Mutex = TriggerLock.mutex,
+    ): OnOutcome = lock.withLock {
+        val s = load()
+        val cfg = SoftApConfig(s.hotspotSsid, s.hotspotPassword, s.hotspotBand)
+        val started = elapsedMs()
+        val out = onEvent(s.state, event, s.offDelayMinutes, cfg, sessions)
+        val took = elapsedMs() - started
+        save(out.state)
+        report(out, took)
+        out
+    }
+
+    /** As [handleEvent], for the off-timer. [report] also gets the settings it acted on. */
+    suspend fun handleOffTimer(
+        load: suspend () -> AppSettings,
+        sessions: HotspotSessions,
+        save: suspend (AutoHotspotState) -> Unit,
+        report: suspend (AppSettings, OffOutcome, tookMs: Long) -> Unit = { _, _, _ -> },
+        elapsedMs: () -> Long = { 0L },
+        lock: Mutex = TriggerLock.mutex,
+    ): OffOutcome = lock.withLock {
+        val s = load()
+        val started = elapsedMs()
+        val out = onOffTimer(s.state, sessions)
+        val took = elapsedMs() - started
+        save(out.state)
+        report(s, out, took)
+        out
+    }
 
     /** Decide and act for one trigger event. Opens a session only when the event is activating. */
     suspend fun onEvent(
@@ -60,12 +120,38 @@ object TriggerFlow {
     suspend fun onOffTimer(
         state: AutoHotspotState,
         sessions: HotspotSessions,
-    ): Pair<AutoHotspotState, Boolean> {
+    ): OffOutcome {
         val d = StateMachine.onOffTimerFired(state)
-        if (HotspotAction.TurnOff !in d.actions) return d.newState to false
+        if (HotspotAction.TurnOff !in d.actions) return OffOutcome(d.newState, false)
         val session = sessions.run { it.off() }
         val ok = session is SessionResult.Done && session.value is HotspotResult.Ok
         // On failure keep ownership, else the hotspot is left on with no owner and no timer.
-        return if (ok) d.newState to false else state.copy(ownedByApp = true) to true
+        return if (ok) OffOutcome(d.newState, false, session) else OffOutcome(state.copy(ownedByApp = true), true, session)
     }
 }
+
+/**
+ * Fixed activity-log wording for why a session failed. Detail from the adb library (which can
+ * carry addresses) never reaches the log; anything unrecognised is an "unexpected error".
+ */
+internal fun sessionFailureText(r: SessionResult<*>): String = when (r) {
+    SessionResult.NotPrimed -> "restarted and waiting for home Wi-Fi"
+    SessionResult.NeedsPairing -> "needs pairing"
+    is SessionResult.Failed -> when (r.msg) {
+        PrivilegedSession.BUSY -> "Auto-Hotspot was busy"
+        PrivilegedSession.TIMED_OUT -> "timed out"
+        PrivilegedSession.ADB_UNREACHABLE -> "could not reach adb"
+        PrivilegedSession.USB_ON_FAILED -> "could not switch USB debugging on"
+        PrivilegedSession.PORT_DID_NOT_OPEN -> "debugging port did not open"
+        else -> "unexpected error"
+    }
+    is SessionResult.Done -> ""
+}
+
+internal fun onFailedLine(r: SessionResult<*>, took: String): String =
+    "Hotspot on failed — ${sessionFailureText(r)} ($took)"
+
+/** [r] is the failed session, or null when the session ran but the helper's off did not succeed. */
+internal fun offFailedLine(r: SessionResult<*>?, took: String): String =
+    if (r == null || r is SessionResult.Done) "Hotspot off failed ($took), retry scheduled"
+    else "Hotspot off failed — ${sessionFailureText(r)} ($took), retry scheduled"

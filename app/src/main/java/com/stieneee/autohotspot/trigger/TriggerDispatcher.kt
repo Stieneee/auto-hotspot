@@ -13,6 +13,10 @@ import com.stieneee.autohotspot.privilege.NotificationFallback
 import com.stieneee.autohotspot.privilege.SessionResult
 import java.util.concurrent.TimeUnit
 
+/**
+ * Android side of trigger handling: logging, notifications and WorkManager. The read → decide →
+ * act → persist sequence is [TriggerFlow.handleEvent], serialised process-wide by [TriggerLock].
+ */
 class TriggerDispatcher(
     private val context: Context,
     private val repo: SettingsRepository,
@@ -22,13 +26,17 @@ class TriggerDispatcher(
 
     suspend fun onEvent(event: TriggerEvent) {
         ActivityLog.log(context, ActivityEventType.TRIGGER, triggerText(event))
-        val settings = repo.current()
-        val cfg = SoftApConfig(settings.hotspotSsid, settings.hotspotPassword, settings.hotspotBand)
-        val started = SystemClock.elapsedRealtime()
-        val out = TriggerFlow.onEvent(
-            settings.state, event, settings.offDelayMinutes, cfg, sessions)
-        val took = formatDuration(SystemClock.elapsedRealtime() - started)
+        TriggerFlow.handleEvent(
+            event,
+            load = { repo.current() },
+            sessions = sessions,
+            save = ::persist,
+            report = { out, tookMs -> report(out, formatDuration(tookMs)) },
+            elapsedMs = SystemClock::elapsedRealtime,
+        )
+    }
 
+    private fun report(out: OnOutcome, took: String) {
         when (val session = out.session) {
             null -> {}
             is SessionResult.Done -> when (val r = session.value) {
@@ -39,11 +47,10 @@ class TriggerDispatcher(
                 is HotspotResult.Error -> ActivityLog.log(context, ActivityEventType.HOTSPOT,
                     "Hotspot on error: ${r.msg} ($took)")
                 HotspotResult.Unavailable -> ActivityLog.log(context, ActivityEventType.HOTSPOT,
-                    "Hotspot on failed: helper unavailable ($took)")
+                    "Hotspot on failed — helper unavailable ($took)")
             }
             else -> {
-                ActivityLog.log(context, ActivityEventType.HOTSPOT,
-                    "Hotspot on failed: ${failureText(session)} ($took)")
+                ActivityLog.log(context, ActivityEventType.HOTSPOT, onFailedLine(session, took))
                 FallbackPrompt.forResult(session)?.let { NotificationFallback.postEnablePrompt(context, it) }
                 if (session is SessionResult.NotPrimed) {
                     SetupScheduler.runSoon(context)
@@ -68,30 +75,26 @@ class TriggerDispatcher(
             // The turn-on already happened inside the session; reduce() never emits TurnOff here.
             is HotspotAction.TurnOn, is HotspotAction.TurnOff, is HotspotAction.None -> {}
         }
-        persist(out.state)
     }
 
     suspend fun onOffTimerFired() {
         ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer fired")
-        val settings = repo.current()
-        val started = SystemClock.elapsedRealtime()
-        val (state, retry) = TriggerFlow.onOffTimer(settings.state, sessions)
-        val took = formatDuration(SystemClock.elapsedRealtime() - started)
-        if (retry) {
-            ActivityLog.log(context, ActivityEventType.TIMER, "Hotspot off failed ($took), retry scheduled")
-            // Floor the retry delay at 1 min so a 0-minute setting cannot spin a tight loop.
-            scheduleOffTimer(maxOf(settings.offDelayMinutes, 1))
-        } else if (settings.state.ownedByApp && !state.ownedByApp) {
-            ActivityLog.log(context, ActivityEventType.HOTSPOT, "Hotspot turned off ($took)")
-        }
-        persist(state)
-    }
-
-    private fun failureText(r: SessionResult<*>): String = when (r) {
-        SessionResult.NotPrimed -> "restarted and waiting for home Wi-Fi"
-        SessionResult.NeedsPairing -> "needs pairing"
-        is SessionResult.Failed -> r.msg
-        is SessionResult.Done -> ""
+        TriggerFlow.handleOffTimer(
+            load = { repo.current() },
+            sessions = sessions,
+            save = ::persist,
+            report = { settings, out, tookMs ->
+                val took = formatDuration(tookMs)
+                if (out.retry) {
+                    ActivityLog.log(context, ActivityEventType.TIMER, offFailedLine(out.session, took))
+                    // Floor the retry delay at 1 min so a 0-minute setting cannot spin a tight loop.
+                    scheduleOffTimer(maxOf(settings.offDelayMinutes, 1))
+                } else if (settings.state.ownedByApp && !out.state.ownedByApp) {
+                    ActivityLog.log(context, ActivityEventType.HOTSPOT, "Hotspot turned off ($took)")
+                }
+            },
+            elapsedMs = SystemClock::elapsedRealtime,
+        )
     }
 
     private fun formatDuration(ms: Long): String = "%.1f s".format(ms / 1000.0)
