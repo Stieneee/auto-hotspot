@@ -110,6 +110,15 @@ class PrivilegedSessionTest {
         assertFalse(store.state.sessionInProgress)
     }
 
+    @Test fun recoveryWaitsForPortToCloseSoTheNextSessionOwnsTheSwitch() = runTest {
+        store.state = primed.copy(sessionInProgress = true)
+        adb.open = true
+        assertTrue(session().recoverIfInterrupted())
+        assertEquals(listOf(false to PrivilegedSession.PORT_DOWN_BUDGET_MS), adb.awaitClosedCalls)
+        session().run { }
+        assertEquals(listOf(false, true, false), switches.usbWrites)
+    }
+
     @Test fun staleRecordWithPortOpenIsTreatedAsOwnedAndSwitchedOff() = runTest {
         store.state = primed.copy(sessionInProgress = true)
         adb.open = true

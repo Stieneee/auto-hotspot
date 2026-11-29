@@ -111,6 +111,9 @@ class PrivilegedSession(
     suspend fun recoverIfInterrupted(): Boolean = PrivilegeLock.mutex.withLock {
         if (!store.current().sessionInProgress) return@withLock false
         val off = switches.setUsbDebugging(false)
+        // As in clean-up: a session queued behind recovery must not mistake the still-closing
+        // adbd for the owner's own debugging.
+        runCatching { adb.awaitPort(open = false, PORT_DOWN_BUDGET_MS) }
         if (off) store.update { it.copy(sessionInProgress = false) }
         true
     }
