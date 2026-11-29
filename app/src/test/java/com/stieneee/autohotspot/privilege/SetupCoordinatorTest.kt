@@ -3,6 +3,9 @@ package com.stieneee.autohotspot.privilege
 import com.stieneee.autohotspot.core.PrivilegeState
 import com.stieneee.autohotspot.core.Refusal
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -29,8 +32,11 @@ class SetupCoordinatorTest {
     private fun TestScope.coordinator(): SetupCoordinator {
         switches.clock = { testScheduler.currentTime }
         adb.log = switches.log
-        return SetupCoordinator(switches, probe, adb, localAdb, store, { logs += it }, { NOW })
+        return build(adb, localAdb)
     }
+
+    private fun TestScope.build(setupAdb: SetupAdb, local: LocalAdb) =
+        SetupCoordinator(switches, probe, setupAdb, local, store, { logs += it }, { NOW }, backgroundScope)
 
     @Test fun unattendedKnownNetworkPrimesAndRestoresWirelessOff() = runTest {
         assertEquals(SetupOutcome.Ready, coordinator().ensureReady(ownerPresent = false))
@@ -145,7 +151,7 @@ class SetupCoordinatorTest {
         val failing = object : LocalAdb by localAdb {
             override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean = error("boom")
         }
-        val c = SetupCoordinator(switches, probe, adb, failing, store, { logs += it }, { NOW })
+        val c = build(adb, failing)
         switches.clock = { testScheduler.currentTime }
         assertTrue(c.ensureReady(false) is SetupOutcome.Failed)
         assertEquals(1, adb.dropTcpModeCalls)
@@ -156,7 +162,7 @@ class SetupCoordinatorTest {
         val hang = object : LocalAdb by localAdb {
             override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean = awaitCancellation()
         }
-        val c = SetupCoordinator(switches, probe, adb, hang, store, { logs += it }, { NOW })
+        val c = build(adb, hang)
         val job = launch { c.ensureReady(false) }
         advanceTimeBy(2_000)
         runCurrent()
@@ -181,6 +187,46 @@ class SetupCoordinatorTest {
         adb.reachableOffLoopback = true
         coordinator().ensureReady(false)
         assertTrue("Set-up failed: debugging port could not be closed" in logs)
+    }
+
+    @Test fun stalledAdbCallTimesOutAndStillRestoresWireless() = runTest {
+        adb.onConnectTls = { awaitCancellation() }
+        assertEquals(SetupOutcome.Failed("timed out"), coordinator().ensureReady(false))
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+        assertNull(store.state.primedBootCount)
+        assertTrue("Set-up failed: timed out" in logs)
+    }
+
+    @Test fun stalledRollbackDoesNotBlockWirelessOff() = runTest {
+        localAdb.opensAfterEnable = false
+        adb.onDropTcpMode = { awaitCancellation() }
+        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
+    @Test fun stalledDisconnectDoesNotBlockWirelessOff() = runTest {
+        adb.onDisconnect = { awaitCancellation() }
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
+    @Test fun lateSuccessAfterDeadlineDoesNotPrime() = runTest {
+        adb.onConnectTls = { withContext(NonCancellable) { delay(130_000) } }
+        assertEquals(SetupOutcome.Failed("timed out"), coordinator().ensureReady(false))
+        advanceTimeBy(200_000)
+        runCurrent()
+        assertNull(store.state.primedBootCount)
+    }
+
+    @Test fun cancellationWhileSendingTcpRequestRollsBack() = runTest {
+        adb.onEnableListenerSent = { awaitCancellation() }
+        val c = coordinator()
+        val job = launch { c.ensureReady(false) }
+        advanceTimeBy(2_000)
+        runCurrent()
+        job.cancelAndJoin()
+        assertEquals(1, adb.dropTcpModeCalls)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
     }
 
     @Test fun listenerLoopbackOnlySucceeds() = runTest {
@@ -220,9 +266,9 @@ class SetupCoordinatorTest {
 
     @Test fun throwingStepStillRestoresWireless() = runTest {
         val boom = object : SetupAdb by adb {
-            override suspend fun enableListener(): Boolean = error("boom")
+            override suspend fun enableListener(onRequestSending: () -> Unit): Boolean = error("boom")
         }
-        val c = SetupCoordinator(switches, probe, boom, localAdb, store, { logs += it }, { NOW })
+        val c = build(boom, localAdb)
         assertTrue(c.ensureReady(false) is SetupOutcome.Failed)
         assertEquals(listOf(true, false), switches.wirelessWrites)
     }
@@ -231,7 +277,7 @@ class SetupCoordinatorTest {
         val hang = object : SetupAdb by adb {
             override suspend fun connectTls(timeoutMs: Long): TlsResult = awaitCancellation()
         }
-        val c = SetupCoordinator(switches, probe, hang, localAdb, store, { logs += it }, { NOW })
+        val c = build(hang, localAdb)
         val job = launch { c.ensureReady(false) }
         runCurrent()
         job.cancelAndJoin()

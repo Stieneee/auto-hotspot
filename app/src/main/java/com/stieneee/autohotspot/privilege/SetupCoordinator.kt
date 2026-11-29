@@ -10,6 +10,12 @@ import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
 import com.stieneee.autohotspot.data.PrivilegeStateStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
@@ -37,6 +43,8 @@ class SetupCoordinator(
     private val store: PrivilegeStateStore,
     private val log: (String) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
+    /** Runs adb work detached, so a stuck blocking call cannot hold up clean-up. */
+    private val workScope: CoroutineScope,
 ) {
     suspend fun ensureReady(ownerPresent: Boolean, afterPairing: Boolean = false): SetupOutcome =
         PrivilegeLock.mutex.withLock {
@@ -69,10 +77,29 @@ class SetupCoordinator(
             }
         }
 
-    /** [outcome] may carry detail for callers; [logText] is fixed, single-line, and safe to log. */
-    private class Step(val outcome: SetupOutcome, val logText: String)
+    /**
+     * [outcome] may carry detail for callers; [logText] is fixed, single-line, and safe to log.
+     * [persist] is run by the caller, never by the detached job, so a job that outlived its
+     * deadline cannot change stored state.
+     */
+    private class Step(
+        val outcome: SetupOutcome,
+        val logText: String,
+        val persist: (suspend () -> Unit)? = null,
+    )
 
     private fun failed(msg: String, logText: String) = Step(SetupOutcome.Failed(msg), "Set-up failed: $logText")
+
+    /** Runs [block] detached; null on timeout. Never waits for a job that is stuck. */
+    private suspend fun <T> detached(deadlineMs: Long, block: suspend () -> T): T? {
+        // Failures travel as a value so they surface here, not in the work scope.
+        val job = workScope.async { runCatching { block() } }
+        try {
+            return withTimeoutOrNull(deadlineMs) { job.await() }?.getOrThrow()
+        } finally {
+            job.cancel()
+        }
+    }
 
     private suspend fun attempt(
         decision: SetupDecision.Attempt,
@@ -80,11 +107,12 @@ class SetupCoordinator(
         afterPairing: Boolean,
     ): SetupOutcome {
         log("Set-up started")
-        var tcpRequested = false
+        val tcpRequested = AtomicBoolean(false)
         var step: Step? = null
         try {
             step = try {
-                runSetup(decision, fingerprint) { tcpRequested = true }
+                val done = detached(SETUP_DEADLINE_MS) { runSetup(decision, fingerprint) { tcpRequested.set(true) } }
+                done?.also { it.persist?.invoke() } ?: failed("timed out", "timed out")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -93,15 +121,22 @@ class SetupCoordinator(
         } finally {
             withContext(NonCancellable) {
                 // Order matters: the rollback reconnects over TLS, which needs Wireless debugging on.
-                if (tcpRequested && step?.outcome != SetupOutcome.Ready) {
-                    runCatching { adb.dropTcpMode() }
-                    if ((step?.outcome as? SetupOutcome.Failed)?.msg == NOT_RESTRICTED &&
-                        runCatching { adb.listenerReachableOffLoopback() }.getOrDefault(true)
-                    ) {
-                        log("Set-up failed: debugging port could not be closed")
-                    }
+                if (tcpRequested.get() && step?.outcome != SetupOutcome.Ready) {
+                    val exposure = (step?.outcome as? SetupOutcome.Failed)?.msg == NOT_RESTRICTED
+                    val stillOpen = runCatching {
+                        detached(ROLLBACK_DEADLINE_MS) {
+                            runCatching { adb.dropTcpMode() }
+                            if (exposure) {
+                                delay(RECHECK_DELAY_MS)
+                                adb.listenerReachableOffLoopback()
+                            } else {
+                                false
+                            }
+                        }
+                    }.getOrNull()
+                    if (stillOpen == true) log("Set-up failed: debugging port could not be closed")
                 }
-                runCatching { adb.disconnect() }
+                runCatching { detached(DISCONNECT_DEADLINE_MS) { adb.disconnect() } }
                 if (decision.switchWirelessOffAfter || afterPairing) {
                     runCatching { switches.setWirelessDebugging(false) }
                 }
@@ -111,6 +146,7 @@ class SetupCoordinator(
         return step.outcome
     }
 
+    /** Everything after Wireless debugging may be on. Reads and probes only; stored state is [Step.persist]. */
     private suspend fun runSetup(
         decision: SetupDecision.Attempt,
         fingerprint: String?,
@@ -122,10 +158,12 @@ class SetupCoordinator(
             }
             delay(HOLD_CHECK_MS)
             if (!switches.wirelessDebuggingOn() && !awaitOwnerAnswer()) {
-                if (fingerprint != null) {
-                    store.update { it.copy(refusal = SetupPolicy.afterRefusal(it.refusal, fingerprint, now())) }
+                val at = now()
+                return Step(SetupOutcome.Refused, "Set-up refused: Wireless debugging was not allowed") {
+                    if (fingerprint != null) {
+                        store.update { it.copy(refusal = SetupPolicy.afterRefusal(it.refusal, fingerprint, at)) }
+                    }
                 }
-                return Step(SetupOutcome.Refused, "Set-up refused: Wireless debugging was not allowed")
             }
         }
         when (val tls = adb.connectTls(TLS_TIMEOUT_MS)) {
@@ -137,23 +175,23 @@ class SetupCoordinator(
             adb.grantPermission()
             if (!switches.hasPermission()) return failed("permission not granted", "permission not granted")
         }
-        if (!adb.enableListener()) return failed("listener did not open", "debugging port did not open")
-        onTcpRequested()
+        if (!adb.enableListener(onTcpRequested)) return failed("listener did not open", "debugging port did not open")
         if (!localAdb.awaitPort(open = true, LISTENER_BUDGET_MS)) {
             return failed("listener did not open", "debugging port did not open")
         }
         if (adb.listenerReachableOffLoopback()) return failed(NOT_RESTRICTED, NOT_RESTRICTED)
         val boot = switches.bootCount()
         val at = now()
-        store.update {
-            it.copy(
-                primedBootCount = boot,
-                knownNetworks = if (fingerprint != null) it.knownNetworks + fingerprint else it.knownNetworks,
-                refusal = null,
-                lastSessionAtMs = at,
-            )
+        return Step(SetupOutcome.Ready, "Set-up finished") {
+            store.update {
+                it.copy(
+                    primedBootCount = boot,
+                    knownNetworks = if (fingerprint != null) it.knownNetworks + fingerprint else it.knownNetworks,
+                    refusal = null,
+                    lastSessionAtMs = at,
+                )
+            }
         }
-        return Step(SetupOutcome.Ready, "Set-up finished")
     }
 
     private suspend fun awaitOwnerAnswer(): Boolean {
@@ -171,6 +209,10 @@ class SetupCoordinator(
         const val DIALOG_WAIT_MS = 60_000L
         const val TLS_TIMEOUT_MS = 15_000L
         const val LISTENER_BUDGET_MS = 5_000L
+        const val SETUP_DEADLINE_MS = 120_000L
+        const val ROLLBACK_DEADLINE_MS = 15_000L
+        const val DISCONNECT_DEADLINE_MS = 5_000L
+        private const val RECHECK_DELAY_MS = 1_500L
         private const val POLL_MS = 1_000L
         private const val NOT_RESTRICTED = "debugging port is not restricted to the phone"
 
@@ -183,6 +225,7 @@ class SetupCoordinator(
                 LibadbLocalAdb(app),
                 DataStorePrivilegeStateStore(app),
                 log = { ActivityLog.log(app, ActivityEventType.ARM, it) },
+                workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             )
         }
     }

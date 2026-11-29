@@ -114,21 +114,33 @@ internal class FakeSetupAdb : SetupAdb {
     var reachableOffLoopback = false
     var dropTcpModeCalls = 0
     var dropTcpModeThrows = false
+    /** Hooks that let a test make a call stall or take virtual time. */
+    var onConnectTls: suspend () -> Unit = {}
+    var onDropTcpMode: suspend () -> Unit = {}
+    var onDisconnect: suspend () -> Unit = {}
+    var onEnableListenerSent: suspend () -> Unit = {}
     var log = mutableListOf<String>()
     /** When set, a working grant flips this fake's permission on, like the real grant would. */
     var grantSetsPermissionOn: FakeSwitches? = null
-    override suspend fun connectTls(timeoutMs: Long): TlsResult { tlsCalls++; return tls }
+    override suspend fun connectTls(timeoutMs: Long): TlsResult { tlsCalls++; onConnectTls(); return tls }
     override suspend fun grantPermission(): Boolean {
         grantCalls++
         if (grantWorks) grantSetsPermissionOn?.permission = true
         return grantWorks
     }
-    override suspend fun enableListener(): Boolean { listenerCalls++; return listenerWorks }
+    override suspend fun enableListener(onRequestSending: () -> Unit): Boolean {
+        listenerCalls++
+        if (!listenerWorks) return false
+        onRequestSending()
+        onEnableListenerSent()
+        return true
+    }
     override suspend fun listenerReachableOffLoopback() = reachableOffLoopback
     override suspend fun dropTcpMode() {
         dropTcpModeCalls++
         log += "dropTcpMode"
+        onDropTcpMode()
         if (dropTcpModeThrows) error("rollback failed")
     }
-    override suspend fun disconnect() { disconnectCalls++; log += "disconnect" }
+    override suspend fun disconnect() { disconnectCalls++; log += "disconnect"; onDisconnect() }
 }

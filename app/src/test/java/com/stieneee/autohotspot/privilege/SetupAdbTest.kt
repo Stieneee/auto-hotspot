@@ -22,4 +22,25 @@ class SetupAdbTest {
             .map { InetAddress.getByName(it) }
         assertEquals(all.subList(2, 5), addressesToProbe(all))
     }
+
+    @Test fun emptyProbeListCountsAsExposed() {
+        assertTrue(listenerExposed(emptyList()))
+    }
+
+    @Test fun allRefusedIsSafe() {
+        assertFalse(listenerExposed(listOf(ProbeResult.SAFE, ProbeResult.SAFE)))
+    }
+
+    @Test fun oneUnverifiableOrExposedAmongSafeCountsAsExposed() {
+        assertTrue(listenerExposed(listOf(ProbeResult.SAFE, ProbeResult.UNVERIFIABLE)))
+        assertTrue(listenerExposed(listOf(ProbeResult.SAFE, ProbeResult.EXPOSED)))
+    }
+
+    @Test fun onlyAnOutrightRefusalIsSafe() {
+        assertEquals(ProbeResult.EXPOSED, classifyProbe(null))
+        assertEquals(ProbeResult.SAFE, classifyProbe(java.net.ConnectException("refused")))
+        assertEquals(ProbeResult.UNVERIFIABLE, classifyProbe(java.net.SocketTimeoutException()))
+        assertEquals(ProbeResult.UNVERIFIABLE, classifyProbe(java.io.IOException()))
+        assertEquals(ProbeResult.UNVERIFIABLE, classifyProbe(IllegalStateException()))
+    }
 }

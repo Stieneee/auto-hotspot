@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -20,6 +21,19 @@ sealed interface TlsResult {
 internal fun listenerPropertyApplied(getpropOutput: String): Boolean =
     getpropOutput.trim() == "tcp:localhost:5555"
 
+internal enum class ProbeResult { EXPOSED, SAFE, UNVERIFIABLE }
+
+/** A connect that succeeded is exposed; only an outright refusal is safe; anything else is unknown. */
+internal fun classifyProbe(failure: Throwable?): ProbeResult = when (failure) {
+    null -> ProbeResult.EXPOSED
+    is ConnectException -> ProbeResult.SAFE
+    else -> ProbeResult.UNVERIFIABLE
+}
+
+/** Silence is not safety: no results at all, or any unverifiable one, counts as exposed. */
+internal fun listenerExposed(results: List<ProbeResult>): Boolean =
+    results.isEmpty() || results.any { it != ProbeResult.SAFE }
+
 /** Every local address that is not loopback or the any-local address. */
 internal fun addressesToProbe(all: List<InetAddress>): List<InetAddress> =
     all.filter { !it.isLoopbackAddress && !it.isAnyLocalAddress }
@@ -28,7 +42,8 @@ internal fun addressesToProbe(all: List<InetAddress>): List<InetAddress> =
 interface SetupAdb {
     suspend fun connectTls(timeoutMs: Long): TlsResult
     suspend fun grantPermission(): Boolean
-    suspend fun enableListener(): Boolean
+    /** [onRequestSending] runs immediately before the TCP-mode request is sent, and nowhere else. */
+    suspend fun enableListener(onRequestSending: () -> Unit): Boolean
     /**
      * True when port 5555 accepts a connection on any local non-loopback address, or when that
      * cannot be verified. False means nothing but the phone itself can reach the listener.
@@ -60,7 +75,7 @@ class LibadbSetupAdb(context: Context) : SetupAdb {
         ).isSuccess
 
     // UNVERIFIED on the phone until plan Task 1 runs; if that check fails this function changes.
-    override suspend fun enableListener(): Boolean {
+    override suspend fun enableListener(onRequestSending: () -> Unit): Boolean {
         val set = AdbManager.autoShell(
             appContext,
             listOf("setprop", "service.adb.listen_addrs", "tcp:localhost:5555"),
@@ -73,6 +88,7 @@ class LibadbSetupAdb(context: Context) : SetupAdb {
         if (applied == null || !listenerPropertyApplied(applied)) return false
         // adbd restarts itself on this request, which ends the stream with an IOException
         // ("Stream closed"). That is expected; the coordinator's port check is the real judge.
+        onRequestSending()
         sendRestartRequest("tcpip:5555")
         return true
     }
@@ -86,20 +102,25 @@ class LibadbSetupAdb(context: Context) : SetupAdb {
         } catch (e: Exception) {
             return@withContext true
         }
-        addresses.any { address ->
-            runCatching {
-                Socket().use { it.connect(InetSocketAddress(address, LocalAdb.ADB_PORT), 300) }
-                true
-            }.getOrDefault(false)
-        }
+        listenerExposed(
+            addresses.map { address ->
+                val failure = runCatching {
+                    Socket().use { it.connect(InetSocketAddress(address, LocalAdb.ADB_PORT), 300) }
+                }.exceptionOrNull()
+                classifyProbe(failure)
+            },
+        )
     }
 
+    /**
+     * Leaves `service.adb.listen_addrs` alone on purpose: a loopback restriction left in place is
+     * harmless, while one removed before `usb:` is confirmed would leave adbd on every interface.
+     */
     override suspend fun dropTcpMode() {
         runCatching {
             withContext(Dispatchers.IO) { runCatching { AutoHotspotAdbManager.get(appContext).disconnect() } }
             // adbd closed the old connection when it restarted into TCP mode.
             AdbManager.autoConnect(appContext, 5_000)
-            AdbManager.autoShell(appContext, listOf("setprop", "service.adb.listen_addrs", "\"\""))
             sendRestartRequest("usb:")
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
