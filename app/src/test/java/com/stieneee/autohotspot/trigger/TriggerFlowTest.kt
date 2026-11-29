@@ -84,4 +84,33 @@ class TriggerFlowTest {
         val (s, retry) = TriggerFlow.onOffTimer(AutoHotspotState(setOf(TriggerSource.CHARGER), true), sessions)
         assertEquals(0, sessions.count); assertTrue(s.ownedByApp); assertFalse(retry)
     }
+
+    @Test fun secondTriggerOpensNoSessionAndKeepsOwnership() = runTest {
+        val out = TriggerFlow.onEvent(
+            AutoHotspotState(setOf(TriggerSource.BLUETOOTH), true),
+            TriggerEvent(TriggerSource.CHARGER, true), 5, cfg, sessions)
+        assertEquals(0, sessions.count); assertEquals(null, out.session)
+        assertTrue(out.state.ownedByApp)
+        assertEquals(setOf(TriggerSource.BLUETOOTH, TriggerSource.CHARGER), out.state.activeTriggers)
+        assertTrue(HotspotAction.CancelOffTimer in out.actions)
+    }
+
+    @Test fun reconnectWithFailedSessionKeepsOwnership() = runTest {
+        val out = TriggerFlow.onEvent(AutoHotspotState(emptySet(), true), bt(true), 5, cfg,
+            FakeSessions(SessionResult.NotPrimed))
+        assertTrue(out.state.ownedByApp)
+        assertEquals(setOf(TriggerSource.BLUETOOTH), out.state.activeTriggers)
+    }
+
+    @Test fun reconnectWithOnErrorKeepsOwnership() = runTest {
+        hotspot.onResult = HotspotResult.Error("nope")
+        val out = TriggerFlow.onEvent(AutoHotspotState(emptySet(), true), bt(true), 5, cfg, sessions)
+        assertTrue(out.state.ownedByApp)
+    }
+
+    @Test fun hotspotAlreadyOnKeepsPriorOwnership() = runTest {
+        hotspot.status = HotspotState.ON
+        val out = TriggerFlow.onEvent(AutoHotspotState(emptySet(), true), bt(true), 5, cfg, sessions)
+        assertEquals(listOf("status"), hotspot.calls); assertTrue(out.state.ownedByApp)
+    }
 }

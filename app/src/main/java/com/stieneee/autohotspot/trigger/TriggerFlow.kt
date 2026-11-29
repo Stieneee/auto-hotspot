@@ -31,7 +31,9 @@ object TriggerFlow {
         cfg: SoftApConfig,
         sessions: HotspotSessions,
     ): OnOutcome {
-        if (!event.active) {
+        // Only an activating event on an empty trigger set can emit TurnOn, so only then is
+        // hotspot access needed. A second trigger or a clearing event opens no session.
+        if (!event.active || state.activeTriggers.isNotEmpty()) {
             val d = StateMachine.reduce(state, event, HotspotState.UNKNOWN, offDelayMinutes)
             return OnOutcome(d.newState, d.actions, null)
         }
@@ -45,15 +47,13 @@ object TriggerFlow {
 
         if (session is SessionResult.Done) {
             val d = decided!!
-            // Ownership is claimed only when the on() call actually succeeded.
-            val owned = if (HotspotAction.TurnOn in d.actions) {
-                session.value is HotspotResult.Ok
-            } else d.newState.ownedByApp
+            // Ownership is claimed only when on() returned Ok; otherwise the prior value stands.
+            val owned = session.value is HotspotResult.Ok || state.ownedByApp
             return OnOutcome(d.newState.copy(ownedByApp = owned), d.actions, session)
         }
 
         val d = StateMachine.reduce(state, event, HotspotState.UNKNOWN, offDelayMinutes)
-        return OnOutcome(d.newState.copy(ownedByApp = false), d.actions, session)
+        return OnOutcome(d.newState.copy(ownedByApp = state.ownedByApp), d.actions, session)
     }
 
     /** Returns the state to persist and whether the off must be retried. */
