@@ -99,7 +99,43 @@ class SetupCoordinatorTest {
 
     @Test fun ownerPresentClearsBackoff() = runTest {
         store.state = store.state.copy(refusal = Refusal("home", 3, NOW))
-        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(true))
+        switches.wirelessHolds = false
+        assertEquals(SetupOutcome.Refused, coordinator().ensureReady(true))
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+        assertEquals(Refusal("home", 1, NOW), store.state.refusal)
+    }
+
+    @Test fun lateApprovalWithOwnerPresentStillSwitchesWirelessOff() = runTest {
+        switches.wireless = true; store.state = store.state.copy(refusal = Refusal("home", 1, 0))
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(ownerPresent = true))
+        assertEquals(listOf(false), switches.wirelessWrites)
+    }
+
+    @Test fun failureLogCarriesNoAddress() = runTest {
+        adb.tls = TlsResult.Unreachable("failed to connect to /10.0.0.2 (port 37000)")
+        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
+        assertTrue(logs.none { "10.0.0.2" in it || "37000" in it })
+        assertTrue(logs.all { '\n' !in it })
+    }
+
+    @Test fun listenerExposedOnWifiFailsClosedAndDropsTcpMode() = runTest {
+        probe.wifiAddress = "192.168.0.26"; adb.reachableOnWifi = true
+        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
+        assertNull(store.state.primedBootCount)
+        assertEquals(1, adb.dropTcpModeCalls)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
+    @Test fun listenerLoopbackOnlySucceeds() = runTest {
+        probe.wifiAddress = "192.168.0.26"; adb.reachableOnWifi = false
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
+        assertEquals(0, adb.dropTcpModeCalls)
+    }
+
+    @Test fun noWifiAddressSkipsTheExposureCheck() = runTest {
+        probe.wifiAddress = null
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
+        assertEquals(0, adb.portReachableCalls)
     }
 
     @Test fun alreadyPrimedDoesNothing() = runTest {

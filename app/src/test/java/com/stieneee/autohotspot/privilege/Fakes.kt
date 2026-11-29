@@ -96,8 +96,10 @@ internal class FakeHotspot : Hotspot {
 internal class FakeProbe : NetworkProbe {
     var wifi = true
     var fp: String? = "home"
+    var wifiAddress: String? = null
     override fun onWifi() = wifi
     override fun fingerprint() = fp
+    override fun wifiAddress() = wifiAddress
 }
 
 internal class FakeSetupAdb : SetupAdb {
@@ -108,6 +110,9 @@ internal class FakeSetupAdb : SetupAdb {
     var grantCalls = 0
     var listenerCalls = 0
     var disconnectCalls = 0
+    var reachableOnWifi = false
+    var portReachableCalls = 0
+    var dropTcpModeCalls = 0
     /** When set, a working grant flips this fake's permission on, like the real grant would. */
     var grantSetsPermissionOn: FakeSwitches? = null
     override suspend fun connectTls(timeoutMs: Long): TlsResult { tlsCalls++; return tls }
@@ -117,5 +122,7 @@ internal class FakeSetupAdb : SetupAdb {
         return grantWorks
     }
     override suspend fun enableListener(): Boolean { listenerCalls++; return listenerWorks }
+    override suspend fun portReachableOn(host: String): Boolean { portReachableCalls++; return reachableOnWifi }
+    override suspend fun dropTcpMode() { dropTcpModeCalls++ }
     override suspend fun disconnect() { disconnectCalls++ }
 }

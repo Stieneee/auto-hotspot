@@ -40,7 +40,6 @@ class SetupCoordinator(
 ) {
     suspend fun ensureReady(ownerPresent: Boolean, afterPairing: Boolean = false): SetupOutcome =
         PrivilegeLock.mutex.withLock {
-            if (ownerPresent) store.update { it.copy(refusal = null) }
             val state = store.current()
             val bootCount = switches.bootCount()
             val fingerprint = probe.fingerprint()
@@ -57,6 +56,8 @@ class SetupCoordinator(
                     nowMs = now(),
                 ),
             )
+            // Only after deciding: a stored refusal is what tells a late answer from the owner's own.
+            if (ownerPresent) store.update { it.copy(refusal = null) }
             when (decision) {
                 SetupDecision.AlreadyPrimed -> SetupOutcome.Ready
                 SetupDecision.NeedsPairing -> SetupOutcome.NeedsPairing
@@ -68,18 +69,23 @@ class SetupCoordinator(
             }
         }
 
+    /** [outcome] may carry detail for callers; [logText] is fixed, single-line, and safe to log. */
+    private class Step(val outcome: SetupOutcome, val logText: String)
+
+    private fun failed(msg: String, logText: String) = Step(SetupOutcome.Failed(msg), "Set-up failed: $logText")
+
     private suspend fun attempt(
         decision: SetupDecision.Attempt,
         fingerprint: String?,
         afterPairing: Boolean,
     ): SetupOutcome {
         log("Set-up started")
-        val outcome = try {
+        val step = try {
             runSetup(decision, fingerprint)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            SetupOutcome.Failed(e.message ?: e.toString())
+            failed(e.message ?: e.toString(), "unexpected error (${e::class.java.simpleName})")
         } finally {
             withContext(NonCancellable) {
                 runCatching { adb.disconnect() }
@@ -88,32 +94,40 @@ class SetupCoordinator(
                 }
             }
         }
-        log(describe(outcome))
-        return outcome
+        log(step.logText)
+        return step.outcome
     }
 
-    private suspend fun runSetup(decision: SetupDecision.Attempt, fingerprint: String?): SetupOutcome {
+    private suspend fun runSetup(decision: SetupDecision.Attempt, fingerprint: String?): Step {
         if (decision.switchWirelessOn) {
-            if (!switches.setWirelessDebugging(true)) return SetupOutcome.Failed("could not switch Wireless debugging on")
+            if (!switches.setWirelessDebugging(true)) {
+                return failed("could not switch Wireless debugging on", "could not switch Wireless debugging on")
+            }
             delay(HOLD_CHECK_MS)
             if (!switches.wirelessDebuggingOn() && !awaitOwnerAnswer()) {
                 if (fingerprint != null) {
                     store.update { it.copy(refusal = SetupPolicy.afterRefusal(it.refusal, fingerprint, now())) }
                 }
-                return SetupOutcome.Refused
+                return Step(SetupOutcome.Refused, "Set-up refused: Wireless debugging was not allowed")
             }
         }
         when (val tls = adb.connectTls(TLS_TIMEOUT_MS)) {
             TlsResult.Ok -> Unit
-            TlsResult.PairingRequired -> return SetupOutcome.NeedsPairing
-            is TlsResult.Unreachable -> return SetupOutcome.Failed(tls.msg)
+            TlsResult.PairingRequired -> return Step(SetupOutcome.NeedsPairing, "Set-up needs pairing")
+            is TlsResult.Unreachable -> return failed(tls.msg, "could not reach adb")
         }
         if (!switches.hasPermission()) {
             adb.grantPermission()
-            if (!switches.hasPermission()) return SetupOutcome.Failed("permission not granted")
+            if (!switches.hasPermission()) return failed("permission not granted", "permission not granted")
         }
         if (!adb.enableListener() || !localAdb.awaitPort(open = true, LISTENER_BUDGET_MS)) {
-            return SetupOutcome.Failed("listener did not open")
+            return failed("listener did not open", "debugging port did not open")
+        }
+        val wifiAddress = probe.wifiAddress()
+        if (wifiAddress != null && adb.portReachableOn(wifiAddress)) {
+            adb.dropTcpMode()
+            val msg = "debugging port is not restricted to the phone"
+            return failed(msg, msg)
         }
         val boot = switches.bootCount()
         val at = now()
@@ -125,7 +139,7 @@ class SetupCoordinator(
                 lastSessionAtMs = at,
             )
         }
-        return SetupOutcome.Ready
+        return Step(SetupOutcome.Ready, "Set-up finished")
     }
 
     private suspend fun awaitOwnerAnswer(): Boolean {
@@ -136,14 +150,6 @@ class SetupCoordinator(
             if (switches.wirelessDebuggingOn()) return true
         }
         return false
-    }
-
-    private fun describe(outcome: SetupOutcome): String = when (outcome) {
-        SetupOutcome.Ready -> "Set-up finished"
-        SetupOutcome.NeedsPairing -> "Set-up needs pairing"
-        SetupOutcome.WaitingForKnownWifi -> "Set-up waits for a known Wi-Fi network"
-        SetupOutcome.Refused -> "Set-up refused: Wireless debugging was not allowed"
-        is SetupOutcome.Failed -> "Set-up failed: ${outcome.msg}"
     }
 
     companion object {
