@@ -36,4 +36,18 @@ class StatusCopyTest {
         StatusCopy("Could not set up", showTryNow = true, showPairing = false),
         statusCopy(SetupOutcome.Failed("boom"), busy = false),
     )
+
+    @Test fun pairingSectionHiddenWhenReadyEvenIfPairingWasInProgress() =
+        assertEquals(false, showPairingSection(SetupOutcome.Ready, true))
+
+    @Test fun pairingSectionShownWhenPairingNeeded() =
+        assertEquals(true, showPairingSection(SetupOutcome.NeedsPairing, false))
+
+    @Test fun pairingSectionShownWhileEnteringCode() =
+        assertEquals(true, showPairingSection(SetupOutcome.WaitingForKnownWifi, true))
+
+    @Test fun pairingSectionHiddenOtherwise() {
+        assertEquals(false, showPairingSection(SetupOutcome.WaitingForKnownWifi, false))
+        assertEquals(false, showPairingSection(null, false))
+    }
 }

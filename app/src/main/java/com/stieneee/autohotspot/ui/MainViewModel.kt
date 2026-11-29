@@ -68,7 +68,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val outcome = coordinator.ensureReady(ownerPresent = true)
-                extra.update { it.copy(setup = outcome, message = null) }
+                extra.update {
+                    if (outcome is SetupOutcome.Ready) {
+                        // Pairing is done; only reset the UI flag (the notification shows the result).
+                        it.copy(setup = outcome, pairing = PairingUi.Idle, message = null)
+                    } else {
+                        it.copy(setup = outcome)
+                    }
+                }
             } finally {
                 refreshing = false
                 extra.update { it.copy(busy = false) }

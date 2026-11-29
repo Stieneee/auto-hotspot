@@ -9,8 +9,6 @@ import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.privilege.AdbManager
 import com.stieneee.autohotspot.privilege.PairingDiscovery
 import com.stieneee.autohotspot.privilege.PairingNotification
-import com.stieneee.autohotspot.privilege.SetupCoordinator
-import com.stieneee.autohotspot.privilege.SetupOutcome
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -75,24 +73,12 @@ class PairingReplyReceiver : BroadcastReceiver() {
                         return@runBlocking
                     }
 
-                    // Pairing succeeded — the hard part. Finishing set-up is best-effort from here.
+                    // Pairing succeeded. Set-up can take minutes (lock wait, dialog wait, adb), far
+                    // beyond this broadcast window, so hand it to background work; the worker
+                    // updates this notification with the final result.
                     ActivityLog.log(appContext, ActivityEventType.PAIRING, "Paired successfully")
                     PairingNotification.update(appContext, "Paired ✓ — setting up…")
-                    val outcome = SetupCoordinator.create(appContext)
-                        .ensureReady(ownerPresent = true, afterPairing = true)
-                    if (outcome is SetupOutcome.Ready) {
-                        PairingNotification.update(
-                            appContext,
-                            "Auto-Hotspot ready ✓",
-                            ongoing = false,
-                        )
-                    } else {
-                        PairingNotification.update(
-                            appContext,
-                            "Paired ✓. Open the app to finish setting up.",
-                            ongoing = false,
-                        )
-                    }
+                    SetupScheduler.runAfterPairing(appContext)
                 }
             } catch (t: Throwable) {
                 // No exception must escape onReceive/goAsync; surface it on the notification.

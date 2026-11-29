@@ -20,3 +20,8 @@ fun statusCopy(outcome: SetupOutcome?, busy: Boolean): StatusCopy = when (outcom
     is SetupOutcome.Failed ->
         StatusCopy("Could not set up", showTryNow = true, showPairing = false)
 }
+
+/** Pairing UI is hidden once set-up is Ready, whatever the pairing flag says. */
+fun showPairingSection(outcome: SetupOutcome?, pairingInProgress: Boolean): Boolean =
+    outcome !is SetupOutcome.Ready &&
+        (statusCopy(outcome, busy = false).showPairing || pairingInProgress)

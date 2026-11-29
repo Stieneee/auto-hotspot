@@ -202,7 +202,7 @@ private fun StatusSection(ui: UiState, vm: MainViewModel, ctx: Context) {
 
     // Show the notification pairing flow whenever the device needs pairing, or the user has an
     // in-progress pairing (posted the notification) regardless of the last set-up result.
-    if (copy.showPairing || ui.pairing == PairingUi.AwaitingCodeViaNotification) {
+    if (showPairingSection(ui.setup, ui.pairing == PairingUi.AwaitingCodeViaNotification)) {
         PairingSection(ui, vm, ctx)
     }
 
