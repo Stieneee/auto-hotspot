@@ -114,12 +114,8 @@ class DaemonLauncher(private val context: Context) {
      * shell (and thus the ADB stream) alive just long enough for the setsid-detached daemon to bind
      * its loopback TCP socket before the stream is torn down.
      */
-    private fun stageAndLaunchCommand(): String {
-        val token = DaemonToken.get(appContext)
-        return "echo $dexBase64 | base64 -d > $DEX_PATH; " +
-            "CLASSPATH=$DEX_PATH setsid app_process /system/bin " +
-            "$DAEMON_MAIN $token </dev/null >/dev/null 2>&1 & sleep 1"
-    }
+    private fun stageAndLaunchCommand(): String =
+        launchCommand(dexBase64, DaemonToken.get(appContext))
 
     companion object {
         // Must match DaemonMain.PORT in the daemon module (separate module — can't share a
@@ -128,5 +124,21 @@ class DaemonLauncher(private val context: Context) {
         private const val DEX_ASSET = "hotspot-daemon.dex"
         private const val DEX_PATH = "/data/local/tmp/hotspot-daemon.dex"
         private const val DAEMON_MAIN = "com.stieneee.autohotspot.daemon.DaemonMain"
+
+        /**
+         * The single shell command that stages the dex and launches the helper. It first kills any
+         * helper left from an earlier session (one that outlived a session because the owner's own
+         * USB debugging kept adbd up), which would otherwise hold the port with an old token.
+         *
+         * The pkill pattern is a regex written with a bracket (`Daemon[M]ain`) so it matches the
+         * real class name in the helper's command line but not its own text: the pattern appears in
+         * the `sh -c` line adbd runs, and an unbroken class name there would make pkill kill the
+         * launching shell.
+         */
+        internal fun launchCommand(dexBase64: String, token: String): String =
+            "echo $dexBase64 | base64 -d > $DEX_PATH; " +
+                "pkill -f 'daemon.Daemon[M]ain'; " +
+                "CLASSPATH=$DEX_PATH setsid app_process /system/bin " +
+                "$DAEMON_MAIN $token </dev/null >/dev/null 2>&1 & sleep 1"
     }
 }
