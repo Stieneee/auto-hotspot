@@ -1,6 +1,7 @@
 package com.stieneee.autohotspot.ui
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.stieneee.autohotspot.core.ActivityEvent
@@ -10,6 +11,7 @@ import com.stieneee.autohotspot.data.DataStoreSettingsRepository
 import com.stieneee.autohotspot.privilege.PairingNotification
 import com.stieneee.autohotspot.privilege.SetupCoordinator
 import com.stieneee.autohotspot.privilege.SetupOutcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -76,6 +78,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         it.copy(setup = outcome)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A storage error must not crash the app; the card keeps its last outcome.
+                Log.w("MainViewModel", "Set-up check failed", e)
             } finally {
                 refreshing = false
                 extra.update { it.copy(busy = false) }

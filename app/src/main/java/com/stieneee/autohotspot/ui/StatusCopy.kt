@@ -13,8 +13,11 @@ fun statusCopy(outcome: SetupOutcome?, busy: Boolean): StatusCopy = when (outcom
     null -> StatusCopy("Setting up…", showTryNow = false, showPairing = false)
     SetupOutcome.Ready ->
         StatusCopy("✓ Ready — hotspot control active", showTryNow = false, showPairing = false)
-    SetupOutcome.WaitingForKnownWifi, SetupOutcome.Refused ->
+    SetupOutcome.WaitingForKnownWifi ->
         StatusCopy("Waiting for known Wi-Fi — will fix itself", showTryNow = true, showPairing = false)
+    // A refusal needs the owner's answer to Android's dialog; it will not fix itself.
+    SetupOutcome.Refused ->
+        StatusCopy("Waiting — allow Wireless debugging on this network when asked", showTryNow = true, showPairing = false)
     SetupOutcome.NeedsPairing ->
         StatusCopy("Pair this device to continue", showTryNow = false, showPairing = true)
     is SetupOutcome.Failed ->

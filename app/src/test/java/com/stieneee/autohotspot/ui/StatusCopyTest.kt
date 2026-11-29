@@ -25,7 +25,10 @@ class StatusCopyTest {
 
     @Test fun waitingForKnownWifi() = assertEquals(waiting, statusCopy(SetupOutcome.WaitingForKnownWifi, busy = false))
 
-    @Test fun refused() = assertEquals(waiting, statusCopy(SetupOutcome.Refused, busy = false))
+    @Test fun refused() = assertEquals(
+        StatusCopy("Waiting — allow Wireless debugging on this network when asked", showTryNow = true, showPairing = false),
+        statusCopy(SetupOutcome.Refused, busy = false),
+    )
 
     @Test fun needsPairing() = assertEquals(
         StatusCopy("Pair this device to continue", showTryNow = false, showPairing = true),

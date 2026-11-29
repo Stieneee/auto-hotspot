@@ -16,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.stieneee.autohotspot.core.ActivityEvent
+import com.stieneee.autohotspot.core.label
 import com.stieneee.autohotspot.privilege.SetupOutcome
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -175,7 +176,7 @@ private val activityTimeFormat = SimpleDateFormat("MMM d, HH:mm:ss", Locale.getD
 private fun ActivityRow(e: ActivityEvent) {
     Column(Modifier.fillMaxWidth()) {
         Text(activityTimeFormat.format(Date(e.epochMillis)), style = MaterialTheme.typography.bodySmall)
-        Text("${e.type.name.lowercase()} · ${e.message}", style = MaterialTheme.typography.bodyMedium)
+        Text("${e.type.label} · ${e.message}", style = MaterialTheme.typography.bodyMedium)
     }
 }
 
