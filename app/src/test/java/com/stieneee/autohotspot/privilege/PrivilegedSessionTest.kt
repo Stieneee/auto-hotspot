@@ -2,6 +2,8 @@ package com.stieneee.autohotspot.privilege
 
 import com.stieneee.autohotspot.core.PrivilegeState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -25,9 +27,77 @@ class PrivilegedSessionTest {
     private val switches = FakeSwitches()
     private val adb = FakeAdb()
     private val store = FakeStore(primed)
+    private val guard = FakeGuard()
 
     private fun TestScope.session() =
-        PrivilegedSession(switches, adb, store, FakeHotspot(), backgroundScope) { NOW }
+        PrivilegedSession(switches, adb, store, FakeHotspot(), backgroundScope, guard) { NOW }
+
+    @Test fun unauthorisedKeyRecordsPairingLost() = runTest {
+        adb.launch = LaunchResult.Unauthorised
+        assertEquals(SessionResult.NeedsPairing, session().run { 1 })
+        assertTrue(store.state.pairingLost)
+    }
+
+    @Test fun successfulSessionClearsPairingLost() = runTest {
+        store.state = primed.copy(pairingLost = true)
+        assertEquals(SessionResult.Done(1), session().run { 1 })
+        assertFalse(store.state.pairingLost)
+    }
+
+    @Test fun guardIsArmedBeforeTheOnWriteAndDisarmedAfterCleanUp() = runTest {
+        var armedAtOnWrite = false
+        switches.onUsbWrite = { on -> if (on) armedAtOnWrite = guard.armed }
+        session().run { 1 }
+        assertTrue(armedAtOnWrite)
+        assertEquals(listOf("arm", "disarm"), guard.calls)
+        assertFalse(guard.armed)
+    }
+
+    @Test fun guardIsNotArmedWhenDebuggingWasAlreadyOn() = runTest {
+        adb.open = true
+        session().run { 1 }
+        assertTrue(guard.calls.isEmpty())
+    }
+
+    @Test fun guardStaysArmedWhenTheOffWriteFails() = runTest {
+        switches.offWriteResult = false
+        session().run { 1 }
+        assertTrue(guard.armed)
+        assertEquals(listOf("arm"), guard.calls)
+    }
+
+    @Test fun guardFailureNeverFailsASession() = runTest {
+        guard.throws = true
+        assertEquals(SessionResult.Done(1), session().run { 1 })
+        assertEquals(listOf(true, false), switches.usbWrites)
+        assertFalse(store.state.sessionInProgress)
+    }
+
+    @Test fun firstPortMissStaysPrimed() = runTest {
+        adb.opensAfterEnable = false
+        assertEquals(SessionResult.Failed(PrivilegedSession.PORT_DID_NOT_OPEN), session().run { 1 })
+        assertEquals(1, store.state.primedBootCount)
+        assertEquals(listOf(true, false), switches.usbWrites)
+    }
+
+    @Test fun portThatOpensResetsTheMissCount() = runTest {
+        adb.opensAfterEnable = false
+        session().run { 1 }
+        adb.opensAfterEnable = true
+        session().run { 1 }
+        adb.opensAfterEnable = false
+        session().run { 1 }
+        assertEquals("one miss after a good session must not un-prime", 1, store.state.primedBootCount)
+    }
+
+    @Test fun blockNeverStartsAfterTheDeadline() = runTest {
+        adb.onLaunch = { withContext(NonCancellable) { delay(PrivilegedSession.SESSION_DEADLINE_MS + 1_000) } }
+        var ran = false
+        assertEquals(SessionResult.Failed(PrivilegedSession.TIMED_OUT), session().run { ran = true })
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertFalse(ran)
+    }
 
     @Test fun foundOffTurnsOnThenOffAndReturnsValue() = runTest {
         val r = session().run { 42 }
@@ -81,8 +151,10 @@ class PrivilegedSessionTest {
         assertTrue(store.history.isEmpty())
     }
 
-    @Test fun portNeverOpeningUnprimesAndSwitchesOff() = runTest {
+    @Test fun portNeverOpeningTwiceInARowUnprimesAndSwitchesOff() = runTest {
         adb.opensAfterEnable = false
+        session().run { 1 }
+        switches.usbWrites.clear()
         assertEquals(SessionResult.NotPrimed, session().run { 1 })
         assertNull(store.state.primedBootCount)
         assertEquals(listOf(true, false), switches.usbWrites)

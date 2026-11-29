@@ -9,6 +9,7 @@ import com.stieneee.autohotspot.core.SetupPolicy
 import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
 import com.stieneee.autohotspot.data.PrivilegeStateStore
+import com.stieneee.autohotspot.trigger.SetupScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,16 +46,63 @@ class SetupCoordinator(
     private val now: () -> Long = System::currentTimeMillis,
     /** Runs adb work detached, so a stuck blocking call cannot hold up clean-up. */
     private val workScope: CoroutineScope,
+    /** Told when Wireless debugging is owed off but the write was refused (no permission). */
+    private val onCannotSwitchOff: () -> Unit = {},
+    private val guard: RecoveryGuard = RecoveryGuard.None,
 ) {
+    /**
+     * Switches Wireless debugging off if a persisted record says the app owes it, e.g. after a
+     * crash mid-set-up or a pairing whose set-up never finished. Returns true when an off-write was
+     * attempted. A refused write keeps the record and tells the owner (once per debt).
+     */
+    suspend fun settleWirelessDebt(): Boolean = PrivilegeLock.mutex.withLock { settleLocked() }
+
+    private suspend fun settleLocked(): Boolean {
+        if (!store.current().wirelessOffOwed) return false
+        switchWirelessOff()
+        return true
+    }
+
+    /** The off-write for an owed switch-off; clears the record only when the write succeeded. */
+    private suspend fun switchWirelessOff() {
+        val off = runCatching { switches.setWirelessDebugging(false) }.getOrDefault(false)
+        if (!store.current().wirelessOffOwed) return
+        if (off) {
+            store.update { it.copy(wirelessOffOwed = false, wirelessLeftOnNotified = false) }
+            runCatching { guard.disarm() }
+        } else if (!store.current().wirelessLeftOnNotified) {
+            runCatching { onCannotSwitchOff() }
+            store.update { it.copy(wirelessLeftOnNotified = true) }
+        }
+    }
+
+    /** Records the debt before Wireless debugging is (or stays) on for the app's sake. */
+    private suspend fun oweWirelessOff() {
+        store.update { it.copy(wirelessOffOwed = true) }
+        runCatching { guard.arm() }
+    }
+
+    /**
+     * Writes a set-up line unless it repeats the last one, so periodic checks do not flood the
+     * log. [force] lines (an attempt starting, any failure) are always written.
+     */
+    private suspend fun logLine(text: String, force: Boolean = false) {
+        if (!force && store.current().lastLoggedSetupOutcome == text) return
+        log(text)
+        store.update { it.copy(lastLoggedSetupOutcome = text) }
+    }
+
     suspend fun ensureReady(ownerPresent: Boolean, afterPairing: Boolean = false): SetupOutcome =
         PrivilegeLock.mutex.withLock {
             val state = store.current()
             val bootCount = switches.bootCount()
             val fingerprint = probe.fingerprint()
+            val hasPermission = switches.hasPermission()
             val decision = SetupPolicy.decide(
                 SetupInputs(
-                    primed = ReadinessPolicy.isPrimed(state, bootCount),
-                    hasPermission = switches.hasPermission(),
+                    // A lost permission or key means sessions cannot run, whatever the boot count.
+                    primed = ReadinessPolicy.isPrimed(state, bootCount) && hasPermission && !state.pairingLost,
+                    hasPermission = hasPermission,
                     wirelessDebuggingOn = switches.wirelessDebuggingOn(),
                     onWifi = probe.onWifi(),
                     fingerprint = fingerprint,
@@ -62,18 +110,23 @@ class SetupCoordinator(
                     refusal = state.refusal,
                     ownerPresent = ownerPresent,
                     nowMs = now(),
+                    setupFailures = state.setupFailures,
+                    lastSetupFailureAtMs = state.lastSetupFailureAtMs,
                 ),
             )
             // Only after deciding: a stored refusal is what tells a late answer from the owner's own.
             if (ownerPresent) store.update { it.copy(refusal = null) }
+            // An owed switch-off is honoured on every path before returning.
             when (decision) {
-                SetupDecision.AlreadyPrimed -> SetupOutcome.Ready
-                SetupDecision.NeedsPairing -> SetupOutcome.NeedsPairing
+                SetupDecision.AlreadyPrimed -> { settleLocked(); SetupOutcome.Ready }
+                SetupDecision.NeedsPairing -> { settleLocked(); SetupOutcome.NeedsPairing }
                 SetupDecision.WaitForKnownWifi, SetupDecision.BackingOff -> {
-                    log("Set-up waits for a known Wi-Fi network")
+                    settleLocked()
+                    logLine("Set-up waits for a known Wi-Fi network")
                     SetupOutcome.WaitingForKnownWifi
                 }
-                is SetupDecision.Attempt -> attempt(decision, fingerprint, afterPairing)
+                is SetupDecision.Attempt ->
+                    attempt(decision, fingerprint, afterPairing, owedAtEntry = state.wirelessOffOwed)
             }
         }
 
@@ -105,17 +158,21 @@ class SetupCoordinator(
         decision: SetupDecision.Attempt,
         fingerprint: String?,
         afterPairing: Boolean,
+        owedAtEntry: Boolean,
     ): SetupOutcome {
-        log("Set-up started")
+        val offAfter = decision.switchWirelessOffAfter || afterPairing || owedAtEntry
+        logLine("Set-up started", force = true)
         // One-way gate: IDLE -> REQUESTED (the job may send tcpip:5555) or IDLE -> ABANDONED
         // (clean-up has started; the job may never send it).
         val tcpGate = AtomicInteger(IDLE)
         var step: Step? = null
         try {
+            // Before the on-write: a crash from here on leaves a record the next run settles.
+            if (offAfter) oweWirelessOff()
             step = try {
                 // Settings writes, reads and delays run here, in order, never detached: the "on"
                 // write must be finished before clean-up can write "off".
-                val early = if (decision.switchWirelessOn) switchWirelessOn(fingerprint) else null
+                val early = if (decision.switchWirelessOn) switchWirelessOn(fingerprint, owedAtEntry) else null
                 val done = early
                     ?: detached(SETUP_DEADLINE_MS) { runAdbSetup(fingerprint) { tcpGate.compareAndSet(IDLE, REQUESTED) } }
                 done?.also { it.persist?.invoke() } ?: failed("timed out", "timed out")
@@ -144,24 +201,31 @@ class SetupCoordinator(
                         }
                     }.getOrNull()
                     // A rollback that could not be confirmed (timed out or threw) counts as not closed.
-                    if (exposure && stillOpen != false) log("Set-up failed: debugging port could not be closed")
+                    if (exposure && stillOpen != false) {
+                        runCatching { logLine("Set-up failed: debugging port could not be closed", force = true) }
+                    }
                 }
                 runCatching { detached(DISCONNECT_DEADLINE_MS) { adb.disconnect() } }
-                if (decision.switchWirelessOffAfter || afterPairing) {
-                    runCatching { switches.setWirelessDebugging(false) }
-                }
+                if (offAfter) runCatching { switchWirelessOff() }
             }
         }
-        log(step.logText)
-        return step.outcome
+        val outcome = step.outcome
+        if (outcome is SetupOutcome.Failed) {
+            val at = now()
+            store.update { it.copy(setupFailures = it.setupFailures + 1, lastSetupFailureAtMs = at) }
+        }
+        logLine(step.logText, force = outcome is SetupOutcome.Failed)
+        return outcome
     }
 
     /**
      * Switches Wireless debugging on and waits for it to hold or for the owner's answer (bounded
      * by [DIALOG_WAIT_MS]). Null means carry on; otherwise the step to finish with.
      */
-    private suspend fun switchWirelessOn(fingerprint: String?): Step? {
+    private suspend fun switchWirelessOn(fingerprint: String?, owedAtEntry: Boolean): Step? {
         if (!switches.setWirelessDebugging(true)) {
+            // Nothing came on, so this attempt owes nothing (an older debt, if any, stands).
+            if (!owedAtEntry) store.update { it.copy(wirelessOffOwed = false) }
             return failed("could not switch Wireless debugging on", "could not switch Wireless debugging on")
         }
         delay(HOLD_CHECK_MS)
@@ -199,6 +263,10 @@ class SetupCoordinator(
                     knownNetworks = if (fingerprint != null) it.knownNetworks + fingerprint else it.knownNetworks,
                     refusal = null,
                     lastSessionAtMs = at,
+                    pairingLost = false,
+                    portMisses = 0,
+                    setupFailures = 0,
+                    lastSetupFailureAtMs = null,
                 )
             }
         }
@@ -229,7 +297,7 @@ class SetupCoordinator(
         private const val ABANDONED = 2
         private const val NOT_RESTRICTED = "debugging port is not restricted to the phone"
 
-        fun create(context: Context): SetupCoordinator {
+        fun create(context: Context, guard: RecoveryGuard? = null): SetupCoordinator {
             val app = context.applicationContext
             return SetupCoordinator(
                 SystemDebugSwitches(app),
@@ -239,6 +307,8 @@ class SetupCoordinator(
                 DataStorePrivilegeStateStore(app),
                 log = { ActivityLog.log(app, ActivityEventType.ARM, it) },
                 workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                onCannotSwitchOff = { NotificationFallback.postEnablePrompt(app, FallbackPrompt.WIRELESS_LEFT_ON) },
+                guard = guard ?: SetupScheduler.recoveryGuard(app, SetupScheduler.WIRELESS_RECOVERY),
             )
         }
     }

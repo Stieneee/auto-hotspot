@@ -35,10 +35,13 @@ internal class FakeSwitches : DebugSwitches {
     }
     /** Runs inside a Wireless write before it is recorded; a test may block here to model a slow write. */
     var beforeWirelessWrite: (Boolean) -> Unit = {}
+    /** False models a missing permission: the off-write is refused and Wireless debugging stays as it was. */
+    var wirelessOffWriteResult = true
     override fun setWirelessDebugging(on: Boolean): Boolean {
         beforeWirelessWrite(on)
         wirelessWrites += on
         log += "wireless:$on"
+        if (!on && !wirelessOffWriteResult) return false
         if (!on) {
             wireless = false
             bouncedAt = null
@@ -97,6 +100,22 @@ internal class FakeStore(var state: PrivilegeState) : PrivilegeStateStore {
     override suspend fun update(transform: (PrivilegeState) -> PrivilegeState) {
         state = transform(state)
         history += state
+    }
+}
+
+internal class FakeGuard : RecoveryGuard {
+    var armed = false
+    val calls = mutableListOf<String>()
+    var throws = false
+    override fun arm() {
+        calls += "arm"
+        if (throws) error("WorkManager unavailable")
+        armed = true
+    }
+    override fun disarm() {
+        calls += "disarm"
+        if (throws) error("WorkManager unavailable")
+        armed = false
     }
 }
 

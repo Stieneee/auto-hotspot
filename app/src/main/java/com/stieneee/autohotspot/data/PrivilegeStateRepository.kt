@@ -27,6 +27,13 @@ class DataStorePrivilegeStateStore(context: Context) : PrivilegeStateStore {
         val inProgress = booleanPreferencesKey("sessionInProgress")
         val lastSession = longPreferencesKey("lastSessionAtMs")
         val lastBoot = intPreferencesKey("lastSeenBootCount")
+        val wirelessOwed = booleanPreferencesKey("wirelessOffOwed")
+        val wirelessNotified = booleanPreferencesKey("wirelessLeftOnNotified")
+        val pairingLost = booleanPreferencesKey("pairingLost")
+        val portMisses = intPreferencesKey("portMisses")
+        val setupFailures = intPreferencesKey("setupFailures")
+        val lastFailure = longPreferencesKey("lastSetupFailureAtMs")
+        val lastLogged = stringPreferencesKey("lastLoggedSetupOutcome")
     }
 
     private fun map(p: Preferences): PrivilegeState = PrivilegeState(
@@ -38,6 +45,14 @@ class DataStorePrivilegeStateStore(context: Context) : PrivilegeStateStore {
         sessionInProgress = p[Keys.inProgress] ?: false,
         lastSessionAtMs = p[Keys.lastSession],
         lastSeenBootCount = p[Keys.lastBoot],
+        // Absent keys (existing installs) read as the safe defaults: nothing owed, nothing lost.
+        wirelessOffOwed = p[Keys.wirelessOwed] ?: false,
+        wirelessLeftOnNotified = p[Keys.wirelessNotified] ?: false,
+        pairingLost = p[Keys.pairingLost] ?: false,
+        portMisses = p[Keys.portMisses] ?: 0,
+        setupFailures = p[Keys.setupFailures] ?: 0,
+        lastSetupFailureAtMs = p[Keys.lastFailure],
+        lastLoggedSetupOutcome = p[Keys.lastLogged],
     )
 
     private fun <T> MutablePreferences.put(key: Preferences.Key<T>, value: T?) {
@@ -57,6 +72,13 @@ class DataStorePrivilegeStateStore(context: Context) : PrivilegeStateStore {
             prefs[Keys.inProgress] = next.sessionInProgress
             prefs.put(Keys.lastSession, next.lastSessionAtMs)
             prefs.put(Keys.lastBoot, next.lastSeenBootCount)
+            prefs[Keys.wirelessOwed] = next.wirelessOffOwed
+            prefs[Keys.wirelessNotified] = next.wirelessLeftOnNotified
+            prefs[Keys.pairingLost] = next.pairingLost
+            prefs[Keys.portMisses] = next.portMisses
+            prefs[Keys.setupFailures] = next.setupFailures
+            prefs.put(Keys.lastFailure, next.lastSetupFailureAtMs)
+            prefs.put(Keys.lastLogged, next.lastLoggedSetupOutcome)
         }
     }
 }

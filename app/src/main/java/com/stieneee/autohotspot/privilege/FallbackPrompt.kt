@@ -26,6 +26,12 @@ enum class FallbackPrompt(val title: String, val text: String) {
     PAIRING(
         title = "Re-pair Auto-Hotspot",
         text = "Auto-Hotspot needs pairing again before the hotspot can be switched",
+    ),
+
+    /** Wireless debugging is owed off but the app's write was refused; the owner must do it. */
+    WIRELESS_LEFT_ON(
+        title = "Turn Wireless debugging off",
+        text = "Auto-Hotspot could not switch it off itself. Tap to open Developer options.",
     );
 
     companion object {

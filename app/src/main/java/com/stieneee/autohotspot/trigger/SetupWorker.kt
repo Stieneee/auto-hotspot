@@ -8,20 +8,32 @@ import com.stieneee.autohotspot.core.ReadinessPolicy
 import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
 import com.stieneee.autohotspot.privilege.PairingNotification
 import com.stieneee.autohotspot.privilege.PrivilegedSession
+import com.stieneee.autohotspot.privilege.RecoveryGuard
 import com.stieneee.autohotspot.privilege.SetupCoordinator
 import com.stieneee.autohotspot.privilege.SetupOutcome
 import kotlinx.coroutines.CancellationException
 
 object SetupWork {
-    /** One background check: crash recovery, then set-up, then key keep-fresh if due. */
+    /**
+     * One background check: USB crash recovery, then any owed Wireless debugging switch-off, then
+     * set-up, then key keep-fresh if due.
+     */
     suspend fun run(
         recover: suspend () -> Boolean,
+        settleWireless: suspend () -> Boolean,
         ensureReady: suspend () -> SetupOutcome,
         keyNeedsRefresh: suspend () -> Boolean,
         refreshKey: suspend () -> Unit,
     ) {
         recover()
+        settleWireless()
         if (ensureReady() is SetupOutcome.Ready && keyNeedsRefresh()) refreshKey()
+    }
+
+    /** The recovery-guard run: only the two switch-offs, never a switch-on. */
+    suspend fun recoverOnly(recover: suspend () -> Boolean, settleWireless: suspend () -> Boolean) {
+        recover()
+        settleWireless()
     }
 }
 
@@ -33,14 +45,24 @@ internal fun pairingResultText(outcome: SetupOutcome?): String =
 class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val afterPairing = inputData.getBoolean(KEY_AFTER_PAIRING, false)
+        val recoveryOnly = inputData.getBoolean(KEY_RECOVERY_ONLY, false)
         var outcome: SetupOutcome? = null
         try {
             val ctx = applicationContext
+            if (recoveryOnly) {
+                // This run IS the guard's work: no guard of its own, or disarming would cancel it.
+                SetupWork.recoverOnly(
+                    recover = { PrivilegedSession.create(ctx, RecoveryGuard.None).recoverIfInterrupted() },
+                    settleWireless = { SetupCoordinator.create(ctx, RecoveryGuard.None).settleWirelessDebt() },
+                )
+                return Result.success()
+            }
             val session = PrivilegedSession.create(ctx)
             val coordinator = SetupCoordinator.create(ctx)
             val store = DataStorePrivilegeStateStore(ctx)
             SetupWork.run(
                 recover = { session.recoverIfInterrupted() },
+                settleWireless = { coordinator.settleWirelessDebt() },
                 ensureReady = {
                     val result = if (afterPairing) {
                         coordinator.ensureReady(ownerPresent = true, afterPairing = true)
@@ -69,5 +91,6 @@ class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
     companion object {
         const val KEY_AFTER_PAIRING = "afterPairing"
+        const val KEY_RECOVERY_ONLY = "recoveryOnly"
     }
 }

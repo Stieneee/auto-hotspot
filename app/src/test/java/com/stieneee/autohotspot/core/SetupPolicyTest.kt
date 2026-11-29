@@ -59,6 +59,33 @@ class SetupPolicyTest {
         assertEquals(Refusal("home", 1, 9), SetupPolicy.afterRefusal(Refusal("cafe", 4, 5), "home", 9))
     }
 
+    @Test fun failureBacksOffUnattended() {
+        val failing = base.copy(setupFailures = 2, lastSetupFailureAtMs = 1_000, nowMs = 1_000)
+        assertEquals(SetupDecision.BackingOff, SetupPolicy.decide(failing))
+    }
+
+    @Test fun ownerPresentIgnoresFailureBackoff() {
+        val failing = base.copy(setupFailures = 3, lastSetupFailureAtMs = 1_000, nowMs = 1_000, ownerPresent = true)
+        assertEquals(SetupDecision.Attempt(true, true), SetupPolicy.decide(failing))
+    }
+
+    @Test fun failureBackoffGrowsLikeRefusalBackoff() {
+        for (count in 1..4) {
+            val gap = SetupPolicy.backoffMs(count)
+            val f = base.copy(setupFailures = count, lastSetupFailureAtMs = 1_000)
+            if (gap > 0) {
+                assertEquals("count $count", SetupDecision.BackingOff, SetupPolicy.decide(f.copy(nowMs = 1_000 + gap - 1)))
+            }
+            assertEquals("count $count", SetupDecision.Attempt(true, true), SetupPolicy.decide(f.copy(nowMs = 1_000 + gap)))
+        }
+        // next check, then 2 hours, then a day
+        assertEquals(SetupDecision.Attempt(true, true),
+            SetupPolicy.decide(base.copy(setupFailures = 1, lastSetupFailureAtMs = 1_000, nowMs = 1_000)))
+    }
+
+    @Test fun noFailuresMeansNoFailureBackoff() =
+        assertEquals(SetupDecision.Attempt(true, true), SetupPolicy.decide(base.copy(setupFailures = 0, lastSetupFailureAtMs = null)))
+
     @Test fun primedShortCircuitsEverything() =
         assertEquals(SetupDecision.AlreadyPrimed, SetupPolicy.decide(base.copy(primed = true, hasPermission = false, onWifi = false)))
 }

@@ -15,6 +15,14 @@ class FallbackPromptTest {
         assertEquals(FallbackPrompt.ENABLE_HOTSPOT, FallbackPrompt.forResult(SessionResult.Failed("x")))
     }
 
+    @Test fun wirelessLeftOnPromptHasItsExactWording() {
+        assertEquals("Turn Wireless debugging off", FallbackPrompt.WIRELESS_LEFT_ON.title)
+        assertEquals(
+            "Auto-Hotspot could not switch it off itself. Tap to open Developer options.",
+            FallbackPrompt.WIRELESS_LEFT_ON.text,
+        )
+    }
+
     @Test fun everyPromptCarriesUserFacingTitleAndText() {
         // A prompt with a blank title would post a silent, meaningless notification.
         for (p in FallbackPrompt.entries) {

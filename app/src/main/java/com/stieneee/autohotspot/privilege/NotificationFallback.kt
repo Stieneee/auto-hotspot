@@ -5,11 +5,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import com.stieneee.autohotspot.App
 import com.stieneee.autohotspot.ui.MainActivity
 
 object NotificationFallback {
     private const val NOTIF_ID = 42
+    /** Its own slot, so a later trigger prompt cannot replace the Wireless-debugging warning. */
+    private const val WIRELESS_NOTIF_ID = 43
 
     /** Nudge the user with the action that actually unblocks automation, chosen by [prompt]. */
     fun postEnablePrompt(context: Context, prompt: FallbackPrompt) {
@@ -24,7 +27,8 @@ object NotificationFallback {
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
+        val id = if (prompt == FallbackPrompt.WIRELESS_LEFT_ON) WIRELESS_NOTIF_ID else NOTIF_ID
+        context.getSystemService(NotificationManager::class.java).notify(id, n)
     }
 
     /** Where tapping the notification lands. */
@@ -33,5 +37,6 @@ object NotificationFallback {
             Intent(Intent.ACTION_MAIN).setClassName(
                 "com.android.settings", "com.android.settings.TetherSettings")
         FallbackPrompt.PAIRING -> Intent(context, MainActivity::class.java)
+        FallbackPrompt.WIRELESS_LEFT_ON -> Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
     }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }

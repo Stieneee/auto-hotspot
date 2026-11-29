@@ -11,6 +11,9 @@ data class SetupInputs(
     val refusal: Refusal?,
     val ownerPresent: Boolean,
     val nowMs: Long,
+    /** Consecutive failed set-up attempts and when the last one failed, for back-off. */
+    val setupFailures: Int = 0,
+    val lastSetupFailureAtMs: Long? = null,
 )
 
 sealed interface SetupDecision {
@@ -38,6 +41,11 @@ object SetupPolicy {
         if (i.fingerprint !in i.knownNetworks) return SetupDecision.WaitForKnownWifi
         val r = i.refusal
         if (r != null && r.fingerprint == i.fingerprint && i.nowMs < r.lastAtMs + backoffMs(r.count)) {
+            return SetupDecision.BackingOff
+        }
+        // A failing set-up backs off on the same schedule, so it does not re-run every check.
+        val failedAt = i.lastSetupFailureAtMs
+        if (i.setupFailures > 0 && failedAt != null && i.nowMs < failedAt + backoffMs(i.setupFailures)) {
             return SetupDecision.BackingOff
         }
         return SetupDecision.Attempt(true, true)

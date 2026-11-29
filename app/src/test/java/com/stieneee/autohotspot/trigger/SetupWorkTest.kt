@@ -6,20 +6,34 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SetupWorkTest {
-    @Test fun recoversThenSetsUpThenRefreshesWhenDue() = runTest {
+    @Test fun recoversThenSettlesThenSetsUpThenRefreshesWhenDue() = runTest {
         val calls = mutableListOf<String>()
-        SetupWork.run({ calls += "recover"; false }, { calls += "setup"; SetupOutcome.Ready }, { true }, { calls += "refresh" })
-        assertEquals(listOf("recover", "setup", "refresh"), calls)
+        SetupWork.run(
+            { calls += "recover"; false },
+            { calls += "settle"; false },
+            { calls += "setup"; SetupOutcome.Ready },
+            { true },
+            { calls += "refresh" },
+        )
+        assertEquals(listOf("recover", "settle", "setup", "refresh"), calls)
     }
 
     @Test fun noRefreshWhenNotReadyOrNotDue() = runTest {
         var refreshed = 0
-        SetupWork.run({ false }, { SetupOutcome.WaitingForKnownWifi }, { true }, { refreshed++ })
-        SetupWork.run({ false }, { SetupOutcome.Ready }, { false }, { refreshed++ })
+        SetupWork.run({ false }, { false }, { SetupOutcome.WaitingForKnownWifi }, { true }, { refreshed++ })
+        SetupWork.run({ false }, { false }, { SetupOutcome.Ready }, { false }, { refreshed++ })
         assertEquals(0, refreshed)
     }
 
     @Test fun setUpFailureDoesNotThrow() = runTest {
-        SetupWork.run({ true }, { SetupOutcome.Failed("x") }, { true }, { error("must not run") })
+        val calls = mutableListOf<String>()
+        SetupWork.run({ calls += "recover"; true }, { calls += "settle"; true }, { SetupOutcome.Failed("x") }, { true }, { error("must not run") })
+        assertEquals(listOf("recover", "settle"), calls)
+    }
+
+    @Test fun recoveryOnlyRunSwitchesOffAndDoesNothingElse() = runTest {
+        val calls = mutableListOf<String>()
+        SetupWork.recoverOnly({ calls += "recover"; true }, { calls += "settle"; true })
+        assertEquals(listOf("recover", "settle"), calls)
     }
 }

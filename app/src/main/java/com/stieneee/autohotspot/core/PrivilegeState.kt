@@ -12,4 +12,17 @@ data class PrivilegeState(
     val sessionInProgress: Boolean = false,
     val lastSessionAtMs: Long? = null,
     val lastSeenBootCount: Int? = null,
+    /** The app switched Wireless debugging on (or promised to after pairing) and owes the off. */
+    val wirelessOffOwed: Boolean = false,
+    /** The owner has been told the app could not switch Wireless debugging off for this debt. */
+    val wirelessLeftOnNotified: Boolean = false,
+    /** A session found the key unauthorised; set-up must re-prove pairing before Ready. */
+    val pairingLost: Boolean = false,
+    /** Consecutive sessions whose switched-on adbd never opened the port. */
+    val portMisses: Int = 0,
+    /** Consecutive failed set-up attempts, for back-off. */
+    val setupFailures: Int = 0,
+    val lastSetupFailureAtMs: Long? = null,
+    /** The last set-up line written to the activity log, so repeats are not logged again. */
+    val lastLoggedSetupOutcome: String? = null,
 )
