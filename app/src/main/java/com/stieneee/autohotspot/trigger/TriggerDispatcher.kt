@@ -46,7 +46,7 @@ class TriggerDispatcher(
                     "Hotspot on failed: ${failureText(session)} ($took)")
                 FallbackPrompt.forResult(session)?.let { NotificationFallback.postEnablePrompt(context, it) }
                 if (session is SessionResult.NotPrimed) {
-                    // Task 6 adds SetupScheduler.runSoon(context) here
+                    SetupScheduler.runSoon(context)
                 }
             }
         }
