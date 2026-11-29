@@ -7,7 +7,7 @@ import android.content.Intent
 import android.os.Build
 import com.stieneee.autohotspot.core.*
 import com.stieneee.autohotspot.data.DataStoreSettingsRepository
-import com.stieneee.autohotspot.privilege.HotspotDaemonClient
+import com.stieneee.autohotspot.privilege.PrivilegedSession
 import kotlinx.coroutines.runBlocking
 
 class BluetoothTriggerReceiver : BroadcastReceiver() {
@@ -26,7 +26,7 @@ class BluetoothTriggerReceiver : BroadcastReceiver() {
                     val macs = repo.current().carDeviceMacs
                     if (matchesCarDevice(device?.address, macs)) {
                         TriggerDispatcher(context.applicationContext, repo,
-                            HotspotDaemonClient(context.applicationContext))
+                            PrivilegedSession.create(context.applicationContext))
                             .onEvent(TriggerEvent(TriggerSource.BLUETOOTH, active))
                     }
                 }

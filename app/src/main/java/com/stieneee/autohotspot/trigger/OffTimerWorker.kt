@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.stieneee.autohotspot.data.DataStoreSettingsRepository
-import com.stieneee.autohotspot.privilege.HotspotDaemonClient
+import com.stieneee.autohotspot.privilege.PrivilegedSession
 
 class OffTimerWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
@@ -12,7 +12,7 @@ class OffTimerWorker(context: Context, params: WorkerParameters) :
         TriggerDispatcher(
             applicationContext,
             DataStoreSettingsRepository(applicationContext),
-            HotspotDaemonClient(applicationContext),
+            PrivilegedSession.create(applicationContext),
         ).onOffTimerFired()
         return Result.success()
     }
