@@ -2,11 +2,21 @@ package com.stieneee.autohotspot.privilege
 
 import com.stieneee.autohotspot.core.PrivilegeState
 import com.stieneee.autohotspot.core.Refusal
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -229,6 +239,84 @@ class SetupCoordinatorTest {
         assertEquals(listOf(true, false), switches.wirelessWrites)
     }
 
+    @Test fun wirelessOnWriteCannotLandAfterTheOffWrite() = runBlocking {
+        // Real threads: a settings write is a blocking call that cancellation cannot interrupt.
+        val work = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val inWrite = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        switches.beforeWirelessWrite = { on ->
+            if (on) {
+                inWrite.complete(Unit)
+                release.await(10, TimeUnit.SECONDS)
+            }
+        }
+        val c = SetupCoordinator(switches, probe, adb, localAdb, store, { logs += it }, { NOW }, work)
+        val caller = launch(Dispatchers.Default) { c.ensureReady(false) }
+        inWrite.await()
+        caller.cancel()
+        // Give clean-up every chance to run while the "on" write is still in progress.
+        withTimeoutOrNull(1_000) { caller.join() }
+        release.countDown()
+        caller.join()
+        work.coroutineContext[Job]!!.children.toList().forEach { it.join() }
+        work.cancel()
+        assertEquals(false, switches.wirelessWrites.last())
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
+    @Test fun cancellationDuringDialogWaitRestoresWireless() = runTest {
+        switches.wirelessHolds = false
+        val c = coordinator()
+        val job = launch { c.ensureReady(false) }
+        advanceTimeBy(10_000)
+        runCurrent()
+        job.cancelAndJoin()
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+        assertEquals(0, adb.tlsCalls)
+    }
+
+    @Test fun refusalIsDecidedBeforeAnyAdbWork() = runTest {
+        switches.wirelessHolds = false
+        adb.onConnectTls = { error("adb work must not start") }
+        assertEquals(SetupOutcome.Refused, coordinator().ensureReady(false))
+        assertEquals(0, adb.tlsCalls)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
+    @Test fun dialogWaitDoesNotCountAgainstTheSetupDeadline() = runTest {
+        // Owner answers after 50 s; adb work then takes 100 s: inside its own 120 s deadline.
+        switches.wirelessHolds = false; switches.wirelessComesOnAfterMs = 50_000
+        adb.onConnectTls = { delay(100_000) }
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
+    }
+
+    @Test fun abandonedJobCannotRequestTcpModeLater() = runTest {
+        val release = CompletableDeferred<Unit>()
+        adb.onBeforeRequest = { release.await() }
+        assertEquals(SetupOutcome.Failed("timed out"), coordinator().ensureReady(false))
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(false), adb.mayRequestAnswers)
+        assertEquals(0, adb.requestsSent)
+        assertEquals(0, adb.dropTcpModeCalls)
+    }
+
+    @Test fun requestWonBeforeAbandonIsRolledBack() = runTest {
+        adb.onEnableListenerSent = { withContext(NonCancellable) { delay(200_000) } }
+        assertEquals(SetupOutcome.Failed("timed out"), coordinator().ensureReady(false))
+        assertEquals(listOf(true), adb.mayRequestAnswers)
+        assertEquals(1, adb.dropTcpModeCalls)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
+    @Test fun stalledRollbackAfterExposureIsLogged() = runTest {
+        adb.reachableOffLoopback = true
+        adb.onDropTcpMode = { awaitCancellation() }
+        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
+        assertTrue("Set-up failed: debugging port could not be closed" in logs)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
     @Test fun listenerLoopbackOnlySucceeds() = runTest {
         adb.reachableOffLoopback = false
         assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
@@ -266,7 +354,7 @@ class SetupCoordinatorTest {
 
     @Test fun throwingStepStillRestoresWireless() = runTest {
         val boom = object : SetupAdb by adb {
-            override suspend fun enableListener(onRequestSending: () -> Unit): Boolean = error("boom")
+            override suspend fun enableListener(mayRequest: () -> Boolean): Boolean = error("boom")
         }
         val c = build(boom, localAdb)
         assertTrue(c.ensureReady(false) is SetupOutcome.Failed)

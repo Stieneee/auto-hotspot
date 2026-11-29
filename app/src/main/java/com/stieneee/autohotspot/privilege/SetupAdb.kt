@@ -42,14 +42,21 @@ internal fun addressesToProbe(all: List<InetAddress>): List<InetAddress> =
 interface SetupAdb {
     suspend fun connectTls(timeoutMs: Long): TlsResult
     suspend fun grantPermission(): Boolean
-    /** [onRequestSending] runs immediately before the TCP-mode request is sent, and nowhere else. */
-    suspend fun enableListener(onRequestSending: () -> Unit): Boolean
+    /**
+     * Asks adbd to listen on loopback port 5555. [mayRequest] is called once, immediately before
+     * the TCP-mode request would be sent, and nowhere else; the request is sent only if it returns
+     * true. When it returns false nothing is sent and this returns false.
+     */
+    suspend fun enableListener(mayRequest: () -> Boolean): Boolean
     /**
      * True when port 5555 accepts a connection on any local non-loopback address, or when that
      * cannot be verified. False means nothing but the phone itself can reach the listener.
      */
     suspend fun listenerReachableOffLoopback(): Boolean
-    /** Best-effort rollback of [enableListener]: adbd back to USB mode, listener property cleared. Never throws. */
+    /**
+     * Best-effort rollback of [enableListener]: adbd back to USB mode. The listener property is
+     * deliberately left as it is (see the implementation). Never throws.
+     */
     suspend fun dropTcpMode()
     suspend fun disconnect()
 }
@@ -75,7 +82,7 @@ class LibadbSetupAdb(context: Context) : SetupAdb {
         ).isSuccess
 
     // UNVERIFIED on the phone until plan Task 1 runs; if that check fails this function changes.
-    override suspend fun enableListener(onRequestSending: () -> Unit): Boolean {
+    override suspend fun enableListener(mayRequest: () -> Boolean): Boolean {
         val set = AdbManager.autoShell(
             appContext,
             listOf("setprop", "service.adb.listen_addrs", "tcp:localhost:5555"),
@@ -88,7 +95,8 @@ class LibadbSetupAdb(context: Context) : SetupAdb {
         if (applied == null || !listenerPropertyApplied(applied)) return false
         // adbd restarts itself on this request, which ends the stream with an IOException
         // ("Stream closed"). That is expected; the coordinator's port check is the real judge.
-        onRequestSending()
+        // The coordinator may have stopped waiting for us; then it must never be sent.
+        if (!mayRequest()) return false
         sendRestartRequest("tcpip:5555")
         return true
     }

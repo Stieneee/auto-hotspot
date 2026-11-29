@@ -15,7 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
@@ -107,11 +107,17 @@ class SetupCoordinator(
         afterPairing: Boolean,
     ): SetupOutcome {
         log("Set-up started")
-        val tcpRequested = AtomicBoolean(false)
+        // One-way gate: IDLE -> REQUESTED (the job may send tcpip:5555) or IDLE -> ABANDONED
+        // (clean-up has started; the job may never send it).
+        val tcpGate = AtomicInteger(IDLE)
         var step: Step? = null
         try {
             step = try {
-                val done = detached(SETUP_DEADLINE_MS) { runSetup(decision, fingerprint) { tcpRequested.set(true) } }
+                // Settings writes, reads and delays run here, in order, never detached: the "on"
+                // write must be finished before clean-up can write "off".
+                val early = if (decision.switchWirelessOn) switchWirelessOn(fingerprint) else null
+                val done = early
+                    ?: detached(SETUP_DEADLINE_MS) { runAdbSetup(fingerprint) { tcpGate.compareAndSet(IDLE, REQUESTED) } }
                 done?.also { it.persist?.invoke() } ?: failed("timed out", "timed out")
             } catch (e: CancellationException) {
                 throw e
@@ -119,9 +125,12 @@ class SetupCoordinator(
                 failed(e.message ?: e.toString(), "unexpected error (${e::class.java.simpleName})")
             }
         } finally {
+            // Before reading the gate: from here on a job we stopped waiting for can never send
+            // the request. If this fails, the request was (or is being) sent and rollback follows.
+            tcpGate.compareAndSet(IDLE, ABANDONED)
             withContext(NonCancellable) {
                 // Order matters: the rollback reconnects over TLS, which needs Wireless debugging on.
-                if (tcpRequested.get() && step?.outcome != SetupOutcome.Ready) {
+                if (tcpGate.get() == REQUESTED && step?.outcome != SetupOutcome.Ready) {
                     val exposure = (step?.outcome as? SetupOutcome.Failed)?.msg == NOT_RESTRICTED
                     val stillOpen = runCatching {
                         detached(ROLLBACK_DEADLINE_MS) {
@@ -134,7 +143,8 @@ class SetupCoordinator(
                             }
                         }
                     }.getOrNull()
-                    if (stillOpen == true) log("Set-up failed: debugging port could not be closed")
+                    // A rollback that could not be confirmed (timed out or threw) counts as not closed.
+                    if (exposure && stillOpen != false) log("Set-up failed: debugging port could not be closed")
                 }
                 runCatching { detached(DISCONNECT_DEADLINE_MS) { adb.disconnect() } }
                 if (decision.switchWirelessOffAfter || afterPairing) {
@@ -146,26 +156,26 @@ class SetupCoordinator(
         return step.outcome
     }
 
-    /** Everything after Wireless debugging may be on. Reads and probes only; stored state is [Step.persist]. */
-    private suspend fun runSetup(
-        decision: SetupDecision.Attempt,
-        fingerprint: String?,
-        onTcpRequested: () -> Unit,
-    ): Step {
-        if (decision.switchWirelessOn) {
-            if (!switches.setWirelessDebugging(true)) {
-                return failed("could not switch Wireless debugging on", "could not switch Wireless debugging on")
-            }
-            delay(HOLD_CHECK_MS)
-            if (!switches.wirelessDebuggingOn() && !awaitOwnerAnswer()) {
-                val at = now()
-                return Step(SetupOutcome.Refused, "Set-up refused: Wireless debugging was not allowed") {
-                    if (fingerprint != null) {
-                        store.update { it.copy(refusal = SetupPolicy.afterRefusal(it.refusal, fingerprint, at)) }
-                    }
-                }
+    /**
+     * Switches Wireless debugging on and waits for it to hold or for the owner's answer (bounded
+     * by [DIALOG_WAIT_MS]). Null means carry on; otherwise the step to finish with.
+     */
+    private suspend fun switchWirelessOn(fingerprint: String?): Step? {
+        if (!switches.setWirelessDebugging(true)) {
+            return failed("could not switch Wireless debugging on", "could not switch Wireless debugging on")
+        }
+        delay(HOLD_CHECK_MS)
+        if (switches.wirelessDebuggingOn() || awaitOwnerAnswer()) return null
+        val at = now()
+        return Step(SetupOutcome.Refused, "Set-up refused: Wireless debugging was not allowed") {
+            if (fingerprint != null) {
+                store.update { it.copy(refusal = SetupPolicy.afterRefusal(it.refusal, fingerprint, at)) }
             }
         }
+    }
+
+    /** The adb work, run detached. Reads and probes only; stored state is [Step.persist]. */
+    private suspend fun runAdbSetup(fingerprint: String?, mayRequestTcp: () -> Boolean): Step {
         when (val tls = adb.connectTls(TLS_TIMEOUT_MS)) {
             TlsResult.Ok -> Unit
             TlsResult.PairingRequired -> return Step(SetupOutcome.NeedsPairing, "Set-up needs pairing")
@@ -175,7 +185,7 @@ class SetupCoordinator(
             adb.grantPermission()
             if (!switches.hasPermission()) return failed("permission not granted", "permission not granted")
         }
-        if (!adb.enableListener(onTcpRequested)) return failed("listener did not open", "debugging port did not open")
+        if (!adb.enableListener(mayRequestTcp)) return failed("listener did not open", "debugging port did not open")
         if (!localAdb.awaitPort(open = true, LISTENER_BUDGET_MS)) {
             return failed("listener did not open", "debugging port did not open")
         }
@@ -214,6 +224,9 @@ class SetupCoordinator(
         const val DISCONNECT_DEADLINE_MS = 5_000L
         private const val RECHECK_DELAY_MS = 1_500L
         private const val POLL_MS = 1_000L
+        private const val IDLE = 0
+        private const val REQUESTED = 1
+        private const val ABANDONED = 2
         private const val NOT_RESTRICTED = "debugging port is not restricted to the phone"
 
         fun create(context: Context): SetupCoordinator {

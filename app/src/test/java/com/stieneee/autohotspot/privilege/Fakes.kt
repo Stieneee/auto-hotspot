@@ -4,6 +4,8 @@ import com.stieneee.autohotspot.core.HotspotState
 import com.stieneee.autohotspot.core.PrivilegeState
 import com.stieneee.autohotspot.core.SoftApConfig
 import com.stieneee.autohotspot.data.PrivilegeStateStore
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 internal class FakeSwitches : DebugSwitches {
     var permission = true
@@ -31,7 +33,10 @@ internal class FakeSwitches : DebugSwitches {
         usbWrites += on
         return if (on) onWriteResult else offWriteResult
     }
+    /** Runs inside a Wireless write before it is recorded; a test may block here to model a slow write. */
+    var beforeWirelessWrite: (Boolean) -> Unit = {}
     override fun setWirelessDebugging(on: Boolean): Boolean {
+        beforeWirelessWrite(on)
         wirelessWrites += on
         log += "wireless:$on"
         if (!on) {
@@ -133,10 +138,23 @@ internal class FakeSetupAdb : SetupAdb {
         if (grantWorks) grantSetsPermissionOn?.permission = true
         return grantWorks
     }
-    override suspend fun enableListener(onRequestSending: () -> Unit): Boolean {
+    /** Runs inside the listener call, before [SetupAdb.enableListener]'s mayRequest; cancellation does not stop it. */
+    var onBeforeRequest: suspend () -> Unit = {}
+    /** What each mayRequest call answered, and how many TCP-mode requests were actually sent. */
+    val mayRequestAnswers = mutableListOf<Boolean>()
+    var requestsSent = 0
+    override suspend fun enableListener(mayRequest: () -> Boolean): Boolean {
         listenerCalls++
         if (!listenerWorks) return false
-        onRequestSending()
+        // Models the real adb calls, which are blocking: once started, cancellation does not stop them.
+        val sent = withContext(NonCancellable) {
+            onBeforeRequest()
+            val allowed = mayRequest()
+            mayRequestAnswers += allowed
+            if (allowed) requestsSent++
+            allowed
+        }
+        if (!sent) return false
         onEnableListenerSent()
         return true
     }
