@@ -73,10 +73,15 @@ internal class FakeAdb : LocalAdb {
         }
         return this.open == open
     }
-    override suspend fun connectAndLaunchHelper() = launch
-    override suspend fun disconnect() { disconnects++; calls += "disconnect" }
+    /** Hooks that let a test stall a call (awaitCancellation) or take virtual time. */
+    var onLaunch: suspend () -> Unit = {}
+    var onStopHelper: suspend () -> Unit = {}
+    var onDisconnect: suspend () -> Unit = {}
+    override suspend fun connectAndLaunchHelper(): LaunchResult { onLaunch(); return launch }
+    override suspend fun disconnect() { disconnects++; calls += "disconnect"; onDisconnect() }
     override suspend fun stopHelper() {
         calls += "stopHelper"
+        onStopHelper()
         if (stopHelperThrows) error("stop failed")
     }
 }

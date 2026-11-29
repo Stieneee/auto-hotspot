@@ -5,10 +5,17 @@ import com.stieneee.autohotspot.core.ReadinessPolicy
 import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
 import com.stieneee.autohotspot.data.PrivilegeStateStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface SessionResult<out T> {
     data class Done<T>(val value: T) : SessionResult<T>
@@ -36,8 +43,13 @@ class PrivilegedSession(
     private val adb: LocalAdb,
     private val store: PrivilegeStateStore,
     private val hotspot: Hotspot,
+    /** Runs the adb work detached, so a blocking adb call cannot hold up the switch-off. */
+    private val workScope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
 ) : HotspotSessions {
+
+    /** What the detached job hands back; the job itself never writes session state. */
+    private class JobResult<T>(val result: SessionResult<T>, val portNeverOpened: Boolean = false)
 
     override suspend fun <T> run(block: suspend (Hotspot) -> T): SessionResult<T> =
         PrivilegeLock.mutex.withLock {
@@ -47,7 +59,8 @@ class PrivilegedSession(
                 return@withLock SessionResult.NotPrimed
             }
             var owned = false
-            var launched = false
+            val launched = AtomicBoolean(false)
+            var job: Deferred<JobResult<T>>? = null
             try {
                 // A stale in-progress record means an earlier session of ours switched it on and
                 // died, so an open port is ours to switch off.
@@ -57,29 +70,42 @@ class PrivilegedSession(
                     if (!switches.setUsbDebugging(true)) {
                         return@withLock SessionResult.Failed("could not switch USB debugging on")
                     }
-                    if (!adb.awaitPort(open = true, PORT_UP_BUDGET_MS)) {
-                        store.update { it.copy(primedBootCount = null) }
-                        return@withLock SessionResult.NotPrimed
-                    }
                 }
-                when (val launch = adb.connectAndLaunchHelper()) {
-                    LaunchResult.Unauthorised -> return@withLock SessionResult.NeedsPairing
-                    is LaunchResult.Failed -> return@withLock SessionResult.Failed(launch.msg)
-                    LaunchResult.Ok -> launched = true
-                }
-                val value = try {
-                    block(hotspot)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    return@withLock SessionResult.Failed(e.message ?: e.toString())
-                }
-                store.update { it.copy(lastSessionAtMs = now()) }
-                SessionResult.Done(value)
+                val started = workScope.async { work(owned, launched, block) }
+                job = started
+                // Blocking adb calls ignore cancellation, so the job is abandoned, not awaited.
+                val outcome = withTimeoutOrNull(SESSION_DEADLINE_MS) { started.await() }
+                    ?: return@withLock SessionResult.Failed("timed out")
+                if (outcome.portNeverOpened) store.update { it.copy(primedBootCount = null) }
+                if (outcome.result is SessionResult.Done) store.update { it.copy(lastSessionAtMs = now()) }
+                outcome.result
             } finally {
-                withContext(NonCancellable) { cleanUp(owned, launched) }
+                job?.cancel()
+                withContext(NonCancellable) { cleanUp(owned, launched.get()) }
             }
         }
+
+    private suspend fun <T> work(
+        owned: Boolean,
+        launched: AtomicBoolean,
+        block: suspend (Hotspot) -> T,
+    ): JobResult<T> {
+        try {
+            if (owned && !adb.awaitPort(open = true, PORT_UP_BUDGET_MS)) {
+                return JobResult(SessionResult.NotPrimed, portNeverOpened = true)
+            }
+            when (val launch = adb.connectAndLaunchHelper()) {
+                LaunchResult.Unauthorised -> return JobResult(SessionResult.NeedsPairing)
+                is LaunchResult.Failed -> return JobResult(SessionResult.Failed(launch.msg))
+                LaunchResult.Ok -> launched.set(true)
+            }
+            return JobResult(SessionResult.Done(block(hotspot)))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return JobResult(SessionResult.Failed(e.message ?: e.toString()))
+        }
+    }
 
     /** Crash recovery. Returns true when it had to switch USB debugging off. */
     suspend fun recoverIfInterrupted(): Boolean = PrivilegeLock.mutex.withLock {
@@ -89,11 +115,15 @@ class PrivilegedSession(
         true
     }
 
-    /** Each step is isolated so one failure cannot skip the switch-off. */
+    /**
+     * Each step is isolated so one failure cannot skip the switch-off. The adb steps can block
+     * without honouring cancellation, so they run detached and are given up on after a deadline;
+     * the settings write is local and always reached.
+     */
     private suspend fun cleanUp(owned: Boolean, launched: Boolean) {
         // The helper outlives the session when the owner's own debugging keeps adbd up.
-        if (launched) runCatching { adb.stopHelper() }
-        runCatching { adb.disconnect() }
+        if (launched) bounded(STOP_HELPER_DEADLINE_MS) { adb.stopHelper() }
+        bounded(DISCONNECT_DEADLINE_MS) { adb.disconnect() }
         if (!owned) return
         // Keep the in-progress record if the switch-off failed, so recovery retries it.
         val off = runCatching { switches.setUsbDebugging(false) }.getOrDefault(false)
@@ -101,15 +131,25 @@ class PrivilegedSession(
         if (off) runCatching { store.update { it.copy(sessionInProgress = false) } }
     }
 
+    private suspend fun bounded(deadlineMs: Long, step: suspend () -> Unit) {
+        val j = workScope.async { runCatching { step() } }
+        withTimeoutOrNull(deadlineMs) { j.await() }
+        j.cancel()
+    }
+
     companion object {
         const val PORT_UP_BUDGET_MS = 3_000L
         const val PORT_DOWN_BUDGET_MS = 2_000L
+        const val SESSION_DEADLINE_MS = 30_000L
+        const val STOP_HELPER_DEADLINE_MS = 4_000L
+        const val DISCONNECT_DEADLINE_MS = 5_000L
 
         fun create(context: Context): PrivilegedSession = PrivilegedSession(
             SystemDebugSwitches(context),
             LibadbLocalAdb(context),
             DataStorePrivilegeStateStore(context),
             HotspotDaemonClient(context),
+            CoroutineScope(SupervisorJob() + Dispatchers.IO),
         )
     }
 }

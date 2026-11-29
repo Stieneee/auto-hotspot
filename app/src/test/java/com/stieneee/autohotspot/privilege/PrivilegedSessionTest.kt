@@ -5,6 +5,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -22,7 +25,8 @@ class PrivilegedSessionTest {
     private val adb = FakeAdb()
     private val store = FakeStore(primed)
 
-    private fun session() = PrivilegedSession(switches, adb, store, FakeHotspot()) { NOW }
+    private fun TestScope.session() =
+        PrivilegedSession(switches, adb, store, FakeHotspot(), backgroundScope) { NOW }
 
     @Test fun foundOffTurnsOnThenOffAndReturnsValue() = runTest {
         val r = session().run { 42 }
@@ -171,5 +175,52 @@ class PrivilegedSessionTest {
         session().run { 1 }
         assertEquals(listOf(true, false), switches.usbWrites)
         assertFalse(store.state.sessionInProgress)
+    }
+
+    private fun assertSwitchedOffAndRecordCleared() {
+        assertEquals(listOf(true, false), switches.usbWrites)
+        assertFalse(store.state.sessionInProgress)
+    }
+
+    @Test fun stalledHelperLaunchTimesOutAndSwitchesOff() = runTest {
+        adb.onLaunch = { awaitCancellation() }
+        val r = session().run { 1 }
+        assertTrue(r is SessionResult.Failed)
+        assertEquals(PrivilegedSession.SESSION_DEADLINE_MS, testScheduler.currentTime)
+        assertSwitchedOffAndRecordCleared()
+        assertNull(store.state.lastSessionAtMs)
+    }
+
+    @Test fun stalledBlockTimesOutAndSwitchesOffAndStopsHelper() = runTest {
+        val r = session().run<Int> { awaitCancellation() }
+        assertTrue(r is SessionResult.Failed)
+        assertSwitchedOffAndRecordCleared()
+        assertEquals(1, stops())
+    }
+
+    @Test fun stalledStopHelperDoesNotBlockSwitchOff() = runTest {
+        adb.onStopHelper = { awaitCancellation() }
+        session().run { 1 }
+        assertSwitchedOffAndRecordCleared()
+    }
+
+    @Test fun stalledDisconnectDoesNotBlockSwitchOff() = runTest {
+        adb.onDisconnect = { awaitCancellation() }
+        session().run { 1 }
+        assertSwitchedOffAndRecordCleared()
+    }
+
+    @Test fun lateBlockResultAfterDeadlineIsNotRecorded() = runTest {
+        val r = session().run { delay(40_000); 1 }
+        assertEquals(SessionResult.Failed("timed out"), r)
+        advanceTimeBy(20_000)
+        assertNull(store.state.lastSessionAtMs)
+    }
+
+    @Test fun lockIsReleasedAfterATimeout() = runTest {
+        adb.onLaunch = { awaitCancellation() }
+        session().run { 1 }
+        adb.onLaunch = {}
+        assertEquals(SessionResult.Done(2), session().run { 2 })
     }
 }
