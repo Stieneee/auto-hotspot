@@ -322,3 +322,33 @@ Class and file names, exact intervals and time budgets, the fingerprint
 recipe, wording, how the session abstraction replaces the current
 `Hotspot` interface, and how to tolerate the adb library's "Stream closed"
 on short commands.
+
+## Verification 0 result
+
+Run on the Pixel 7a (Android 17) on 2026-11-29, over USB adb.
+
+**The loopback-only listener is not available.** The shell user may not set
+the property:
+
+```
+$ adb shell setprop service.adb.listen_addrs tcp:localhost:5555
+Failed to set property 'service.adb.listen_addrs' to 'tcp:localhost:5555'.   (rc=1)
+libc: Unable to set property "service.adb.listen_addrs": PROP_ERROR_PERMISSION_DENIED (0x18)
+avc: denied { set } for property=service.adb.listen_addrs scontext=u:r:shell:s0
+     tcontext=u:object_r:system_prop:s0 tclass=property_service
+```
+
+The variant `tcp:127.0.0.1:5555` is denied the same way. With the property
+unset, `adb tcpip 5555` puts adbd in plain TCP mode: port 5555 answered on
+`127.0.0.1`, on `::1`, on the phone's Wi-Fi address from the phone, and on
+the Wi-Fi address from another computer on the network.
+
+Consequence for the code as built: `enableListener()` reads the property
+back, sees it was not applied, sends nothing, and set-up reports failure.
+The app as built can therefore never become ready on this phone. That is
+the fail-closed behaviour the design asks for. Whether to use plain
+`tcpip:5555` instead is the owner's decision (section 2, "Scope of the open
+port"); nothing has been built for it.
+
+Clean-up: `adb usb` returned adbd to USB mode; port 5555 refused on loopback
+and on Wi-Fi afterwards; `service.adb.tcp.port` reads 0.
