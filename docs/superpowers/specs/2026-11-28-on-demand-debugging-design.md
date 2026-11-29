@@ -1,0 +1,278 @@
+# On-demand debugging — Design
+
+**Date:** 2026-11-28
+**Status:** Approved by the owner 2026-11-28. On the open-port fallback the owner answered a bare "yes"; treated conservatively — if the loopback-only listener fails, check back with the owner before building the fallback.
+
+## Intent
+
+The app feels like more work than it saves. Its background helper (the
+shell-UID daemon that flips the hotspot) is dead most of the time, and
+bringing it back is a manual chore that ends in re-pairing. The owner went
+back to switching the hotspot on by hand.
+
+The helper can only stay alive while USB debugging is on, and the owner
+does not accept USB debugging being left on. So this change removes the
+long-lived helper altogether: the app turns USB debugging on for the two or
+three seconds a hotspot switch takes, and off again.
+
+## Evidence (Pixel 7a, Android 17, measured 2026-11-28)
+
+What is wrong today:
+
+- **Every recent trip failed.** The activity log for Nov 17–28 shows 40
+  Bluetooth connects and 40 "Hotspot on failed — Wireless debugging is
+  off". The helper was last launched successfully on Sep 24.
+- **Why the helper dies.** It runs inside adbd's cgroup. Android stops adbd
+  when USB debugging and Wireless debugging are both off, and the helper is
+  killed in the same instant. Wireless debugging switches itself off when
+  the phone leaves Wi-Fi. The shell user is denied write access to the
+  cgroup files, so the helper cannot be detached.
+- **Pairing expired.** `adb_allowed_connection_time` is 7 days; a key that
+  does not connect for a week is forgotten, and the app then reports "Needs
+  pairing".
+
+What a throwaway test app proved (branch `spike/usb-blip`, not for merge):
+
+- **The app can switch USB debugging.** With `WRITE_SECURE_SETTINGS`
+  granted over adb, it wrote `adb_enabled` 0 and 1 and adbd stopped and
+  started accordingly.
+- **The whole loop works from USB debugging off.** USB debugging on →
+  connect to `127.0.0.1:5555` → launch helper → hotspot on → USB debugging
+  off took 2.1 s. The same loop for hotspot off took 3.5 s. Most of that is
+  the helper's cold start.
+- **The hotspot stays on** after USB debugging goes off and the helper dies.
+- **No Wi-Fi needed.** The switch-off run happened with the phone's Wi-Fi
+  client down (the hotspot had taken the radio).
+- **TCP mode survives USB debugging off/on.** After `tcpip:5555`, adbd
+  listens on 5555 every time it starts, until `adb usb` or (not tested, but
+  standard for `service.*` properties) a reboot.
+- **The app can set TCP mode itself.** With Wireless debugging on, the app
+  connected over TLS in 0.2 s and its `tcpip:5555` request left the port
+  open.
+- **Wireless debugging can be flipped silently** on a network Android
+  already trusts (shown from the shell; no dialog, no adbd restart).
+  Android's source shows the write is reverted, with a confirmation dialog,
+  when Wi-Fi is not connected or the access point is not trusted.
+- **Android 17 hides two settings from apps.** The app reads `adb_enabled`
+  and `development_settings_enabled` as 0 when they are 1. It reads
+  `adb_wifi_enabled` correctly.
+- **A key accepted through the "Allow USB debugging?" dialog** also works
+  for the Wireless debugging (TLS) connection.
+- **The adb library sometimes throws "Stream closed"** when reading the
+  output of a command that exits quickly.
+
+Not yet shown: the app (rather than the shell) writing `adb_wifi_enabled`;
+the loop running from a background broadcast with the phone locked or
+dozing (the test ran from a visible screen); the state after a real reboot.
+
+## Goals
+
+- USB debugging is off except for the seconds of a hotspot switch or a
+  set-up step, and is never left on by the app.
+- A car connect anywhere, with or without Wi-Fi, switches the hotspot on
+  without the owner touching the phone.
+- After a reboot the app sets itself up again on a known Wi-Fi network with
+  no action from the owner.
+- Pairing does not lapse in normal use.
+- When the app cannot act, it says exactly why and recovers by itself.
+
+## Non-goals
+
+- Working after a reboot before the phone has been on a known Wi-Fi network
+  (falls back to the existing one-tap notification).
+- Changes to triggers, the off-delay, or how the helper talks to Android's
+  tethering service.
+- Root, Shizuku, or a foreground service.
+
+## Anti-goals
+
+- USB debugging or Wireless debugging left on after the app is done,
+  including after a crash mid-switch.
+- Turning off USB debugging that the owner switched on for their own use.
+- System dialogs appearing on networks where set-up has never succeeded.
+- Changing Android's authorisation expiry for other computers.
+
+## Approaches
+
+| | Idea | Outcome |
+|---|---|---|
+| A | Keep the helper alive by leaving USB debugging on | Rejected by the owner. |
+| B | Self-revive the long-lived helper over Wireless debugging | Not enough alone: the helper still dies on leaving Wi-Fi. Its revive routine is reused below for set-up after a reboot. |
+| C | A permanently open debugging port | Rejected: weaker security. |
+| D | Accessibility service taps the Hotspot tile | Not pursued: unknown whether it works on a locked phone; fragile across OS updates. |
+| E | **USB debugging on only for the seconds of each switch** | **Chosen by the owner**, proven by the test above. |
+
+## Design
+
+### 1. The switch ("blip")
+
+Every hotspot action runs inside one short privileged session:
+
+1. Note whether adbd is already reachable on `127.0.0.1:5555`. If it is,
+   someone else has debugging on: use it and leave it alone afterwards.
+2. Otherwise record "session in progress", then write `adb_enabled=1`.
+3. Connect to `127.0.0.1:5555`, launch the helper as today, and send it
+   the commands for this action over its existing loopback socket (for a
+   car connect: status, then on if it is off).
+4. Disconnect and, if step 2 ran, write `adb_enabled=0` and clear the
+   record. This happens in every outcome.
+
+Only one session runs at a time. Because the app cannot read `adb_enabled`,
+step 1's port check is how it tells its own debugging from the owner's.
+
+If the app starts and finds a "session in progress" record with no session
+running, it writes `adb_enabled=0` first. That covers a crash between
+steps 2 and 4.
+
+The helper, its token and its socket protocol stay as they are; it now
+simply lives for one session. A one-shot helper that skips the socket would
+be faster, but is not part of this change.
+
+### 2. Being ready ("primed")
+
+A session needs three things in place:
+
+- the app holds `WRITE_SECURE_SETTINGS`;
+- the app's key is authorised;
+- adbd has been put in TCP mode on port 5555 since the last boot.
+
+The app remembers the boot count (`Settings.Global.BOOT_COUNT`) at which it
+last set TCP mode; it is primed when that matches the current one. If a
+session finds the port does not open, it marks itself unprimed.
+
+**Scope of the open port.** TCP mode applies whenever adbd runs, not only
+during the app's sessions. With plain `tcpip:5555`, the key-protected port
+is therefore also open on every network interface for as long as the owner
+has USB or Wireless debugging on for their own use, until the next reboot.
+
+The preferred form is a loopback-only listener
+(`service.adb.listen_addrs=tcp:localhost:5555`, set from the shell during
+set-up), which would close that exposure and the per-session one too. It is
+**unverified** that the shell user may set this on Android 17, so it is the
+first check on the phone. If it does not work, the fallback is plain
+`tcpip:5555` with the exposure above stated in the README, **pending the
+owner's decision** that this is acceptable.
+
+### 3. Set-up
+
+Set-up is the only step that needs Wireless debugging and therefore Wi-Fi.
+
+- **First time:** the existing pairing-code flow. Once paired, and while
+  Wireless debugging is still on, the app runs
+  `pm grant <applicationId> android.permission.WRITE_SECURE_SETTINGS` over
+  adb, requests `tcpip:5555`, then switches Wireless debugging off itself.
+- **After a reboot:** the app switches Wireless debugging on, connects,
+  requests `tcpip:5555`, and puts Wireless debugging back as it found it.
+
+Set-up after a reboot runs as background work that waits for an unmetered
+network, enqueued at boot and re-checked about every 30 minutes, and also
+whenever the owner opens the app. Unattended, it only runs on a known
+network.
+
+### 4. Known networks and refusals
+
+A network is *known* when set-up has succeeded on it before. The app
+identifies it by a fingerprint of what `ConnectivityManager` exposes
+without location permission (gateway, prefix, DNS servers). This is the
+designer's call, preferred over asking for location permission.
+
+Android's own trust is per access point (BSSID), which the app cannot
+read. A home with two bands or a mesh has several access points behind one
+fingerprint, and each needs approving once. When the Wireless debugging
+switch bounces back off, Android has raised its confirmation dialog:
+
+- Set-up waits about a minute for the owner to answer. If Wireless
+  debugging comes on, it carries on.
+- If not, it records a pending refusal for that fingerprint and backs off
+  with growing gaps (next check, a couple of hours, a day). The back-off
+  resets on success and whenever the owner opens the app.
+- If a later check finds Wireless debugging on, the app unprimed and a
+  pending refusal recorded, the owner answered late: the app finishes
+  set-up and switches Wireless debugging off.
+
+With the owner present (app open), set-up may be attempted on any network.
+
+### 5. Keeping the pairing
+
+Every session refreshes the key's last-used time. If no session has run for
+three days, the periodic check runs a connect-only session (well under a
+second). The expiry setting itself is not changed. The pairing can still
+lapse if the phone reboots and then stays away from known Wi-Fi for a week;
+the app then asks for pairing as it does today.
+
+### 6. When the app cannot act
+
+- **Unprimed, trigger fires:** notification that the phone restarted and
+  the app will be ready again on known Wi-Fi, with the manual hotspot
+  switch as the tap target.
+- **Pairing lost or permission missing:** notification and status card ask
+  for pairing.
+- **Session failed for another reason:** logged with the reason; the
+  existing retry for a failed switch-off stays.
+
+The post-reboot "tap to re-enable" notification is removed.
+
+### 7. What the owner sees
+
+- Status card: Ready / Setting up after restart… / Waiting for known Wi-Fi
+  (will fix itself) / Pair needed.
+- Activity log: each session with its duration and result, each set-up
+  attempt and outcome. A reboot is logged only for a real boot (Android
+  re-delivers the boot broadcast when the app leaves the force-stopped
+  state).
+- README: replace the "recurring chore" and "arming" sections with this
+  model, state that USB debugging is switched on for a few seconds per
+  switch and that a debugging port is open on the phone during those
+  seconds, update the tested Android version.
+
+### 8. What goes away
+
+The expectation that the helper is running between events, and with it the
+re-arm-and-retry wrapper around hotspot calls and the "Needs Wireless
+debugging" state in day-to-day use.
+
+### 9. Migration
+
+Install the new build and pair once (the current pairing has expired).
+
+## Verification
+
+Pure logic is unit-tested on the JVM, as elsewhere in the project: the
+session decision (found on / found off / crash recovery), primed-state
+tracking, the set-up decision table, fingerprinting and back-off, key
+keep-fresh timing, real-boot detection.
+
+On the phone, in this order:
+
+0. Loopback-only listener: set `service.adb.listen_addrs` from the shell,
+   restart adbd, and confirm the port answers on `127.0.0.1` and not on the
+   Wi-Fi address. The result decides which form set-up uses.
+1. The app writes `adb_wifi_enabled` and set-up completes with no shell
+   involvement after pairing.
+2. A session runs from the Bluetooth broadcast with the phone locked and
+   idle for a while, on mobile data only.
+3. USB debugging is off before and after; switched on by hand beforehand,
+   it is still on afterwards.
+4. Kill the app mid-session → USB debugging is off after the next start.
+5. Reboot on home Wi-Fi → Ready with no interaction; Wireless debugging
+   ends off.
+6. Reboot away from known Wi-Fi → no dialog; the trigger notification
+   explains; Ready after returning home.
+7. A real drive: connect turns the hotspot on, the off-delay turns it off.
+
+## Risks
+
+- A future Android may block on-device adb connections or tighten who may
+  write these settings; either would break the app's whole mechanism.
+- Unless the loopback-only listener works, a key-protected debugging port
+  is open on all of the phone's network interfaces during each session, and
+  for as long as the owner has debugging on for their own use.
+- A compliance tool that samples the USB debugging setting could catch it
+  on during a session.
+
+## Left to the builder
+
+Class and file names, exact intervals and time budgets, the fingerprint
+recipe, wording, how the session abstraction replaces the current
+`Hotspot` interface, and how to tolerate the adb library's "Stream closed"
+on short commands.
