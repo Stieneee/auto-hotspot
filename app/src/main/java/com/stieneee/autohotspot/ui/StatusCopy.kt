@@ -1,0 +1,22 @@
+package com.stieneee.autohotspot.ui
+
+import com.stieneee.autohotspot.privilege.SetupOutcome
+
+/** What the status card shows for a given set-up result. */
+data class StatusCopy(val title: String, val showTryNow: Boolean, val showPairing: Boolean)
+
+/**
+ * [busy] only matters while there is no outcome yet; a non-null [outcome] is shown as-is. A null
+ * outcome that is not busy cannot occur in the app and is shown like the busy row.
+ */
+fun statusCopy(outcome: SetupOutcome?, busy: Boolean): StatusCopy = when (outcome) {
+    null -> StatusCopy("Setting up…", showTryNow = false, showPairing = false)
+    SetupOutcome.Ready ->
+        StatusCopy("✓ Ready — hotspot control active", showTryNow = false, showPairing = false)
+    SetupOutcome.WaitingForKnownWifi, SetupOutcome.Refused ->
+        StatusCopy("Waiting for known Wi-Fi — will fix itself", showTryNow = true, showPairing = false)
+    SetupOutcome.NeedsPairing ->
+        StatusCopy("Pair this device to continue", showTryNow = false, showPairing = true)
+    is SetupOutcome.Failed ->
+        StatusCopy("Could not set up", showTryNow = true, showPairing = false)
+}

@@ -1,0 +1,39 @@
+package com.stieneee.autohotspot.ui
+
+import com.stieneee.autohotspot.privilege.SetupOutcome
+import org.junit.Test
+import org.junit.Assert.assertEquals
+
+class StatusCopyTest {
+    private val setting = StatusCopy("Setting up…", showTryNow = false, showPairing = false)
+
+    @Test fun nullAndBusy() = assertEquals(setting, statusCopy(null, busy = true))
+
+    @Test fun nullAndNotBusyIsTheSameRow() = assertEquals(setting, statusCopy(null, busy = false))
+
+    @Test fun ready() = assertEquals(
+        StatusCopy("✓ Ready — hotspot control active", showTryNow = false, showPairing = false),
+        statusCopy(SetupOutcome.Ready, busy = false),
+    )
+
+    @Test fun busyDoesNotChangeANonNullOutcome() = assertEquals(
+        statusCopy(SetupOutcome.Ready, busy = false),
+        statusCopy(SetupOutcome.Ready, busy = true),
+    )
+
+    private val waiting = StatusCopy("Waiting for known Wi-Fi — will fix itself", showTryNow = true, showPairing = false)
+
+    @Test fun waitingForKnownWifi() = assertEquals(waiting, statusCopy(SetupOutcome.WaitingForKnownWifi, busy = false))
+
+    @Test fun refused() = assertEquals(waiting, statusCopy(SetupOutcome.Refused, busy = false))
+
+    @Test fun needsPairing() = assertEquals(
+        StatusCopy("Pair this device to continue", showTryNow = false, showPairing = true),
+        statusCopy(SetupOutcome.NeedsPairing, busy = false),
+    )
+
+    @Test fun failed() = assertEquals(
+        StatusCopy("Could not set up", showTryNow = true, showPairing = false),
+        statusCopy(SetupOutcome.Failed("boom"), busy = false),
+    )
+}

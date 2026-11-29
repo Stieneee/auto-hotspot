@@ -64,27 +64,6 @@ class DaemonLauncher(private val context: Context) {
     }
 
     /**
-     * Host/port-free counterpart to [arm]: stages the dex and launches the daemon over
-     * [AdbManager.autoShell], which mDNS-discovers and (re)connects to adbd as needed. Reuses the
-     * exact same staging + launch strings — including the shared-token auth arg — as [arm].
-     */
-    suspend fun armAuto(connectTimeoutMs: Long = 20_000): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            // Establish/verify the connection first so its sentinel failures (PAIRING_REQUIRED /
-            // ADBD_UNREACHABLE) propagate and the UI can guide the user precisely.
-            AdbManager.autoConnect(appContext, connectTimeoutMs).getOrThrow()
-            // Stage + launch the detached daemon. libadb reports the shell stream closing after the
-            // backgrounded launch as "Stream closed" — not a failure — so swallow it and verify the
-            // daemon via its socket instead.
-            runCatching {
-                AdbManager.autoShell(appContext, listOf(stageAndLaunchCommand()), connectTimeoutMs)
-                    .getOrThrow()
-            }
-            if (!awaitDaemon()) throw IOException("daemon did not bind its socket after launch")
-        }
-    }
-
-    /**
      * Poll the daemon's loopback TCP socket so a just-launched daemon has time to bind. `app_process`
      * cold start (dex load + ART init) can take several seconds on first launch, so allow ~10s.
      */
@@ -98,7 +77,7 @@ class DaemonLauncher(private val context: Context) {
 
     /**
      * The dex asset never changes at runtime, so read + base64-encode it exactly once and reuse the
-     * cached string for every [arm]/[armAuto] call. If the asset is missing this throws
+     * cached string for every [arm] call. If the asset is missing this throws
      * (FileNotFoundException/IOException) — a genuine packaging bug, deliberately surfaced as-is so
      * it is not misclassified as an adbd-unreachable failure.
      */

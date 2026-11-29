@@ -7,9 +7,9 @@ import com.stieneee.autohotspot.core.ActivityEvent
 import com.stieneee.autohotspot.core.AppSettings
 import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.data.DataStoreSettingsRepository
-import com.stieneee.autohotspot.privilege.ArmCoordinator
-import com.stieneee.autohotspot.privilege.ArmState
 import com.stieneee.autohotspot.privilege.PairingNotification
+import com.stieneee.autohotspot.privilege.SetupCoordinator
+import com.stieneee.autohotspot.privilege.SetupOutcome
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -30,14 +30,16 @@ enum class PairingUi {
 
 data class UiState(
     val settings: AppSettings = AppSettings(),
-    val armState: ArmState? = null,
+    val setup: SetupOutcome? = null,
+    val busy: Boolean = false,
     val pairing: PairingUi = PairingUi.Idle,
     val message: String? = null,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = DataStoreSettingsRepository(app)
-    private val coordinator = ArmCoordinator(app)
+    private val coordinator = SetupCoordinator.create(app)
+    private var refreshing = false
 
     private val extra = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = combine(repo.settings, extra) { s, e ->
@@ -50,30 +52,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .map { it.reversed() }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    init { autoArm() }
+    init { refresh() }
 
     fun clearActivity() = viewModelScope.launch { ActivityLog.get(getApplication()).clear() }
 
-    /** Attempt to arm the daemon with zero user input; store the resulting [ArmState]. */
-    fun autoArm() = viewModelScope.launch {
-        val state = coordinator.ensureArmed()
-        extra.update {
-            it.copy(
-                armState = state,
-                message = messageFor(state),
-            )
+    /**
+     * Run (or re-run) set-up with the owner present and store the [SetupOutcome]. Does nothing if a
+     * refresh is already running. [SetupCoordinator.ensureReady] can take about two minutes on a bad
+     * connection, so it only ever runs from this coroutine.
+     */
+    fun refresh() {
+        if (refreshing) return
+        refreshing = true
+        extra.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val outcome = coordinator.ensureReady(ownerPresent = true)
+                extra.update { it.copy(setup = outcome, message = null) }
+            } finally {
+                refreshing = false
+                extra.update { it.copy(busy = false) }
+            }
         }
     }
 
-    /** Kept for API parity with the old screen; re-running autoArm re-checks status. */
-    fun refreshDaemon() = autoArm()
-
-    /**
-     * Re-check arm status when the app returns to the foreground. Once the notification receiver has
-     * paired + armed the daemon, [ArmCoordinator.ensureArmed] returns [ArmState.Armed] and the
-     * status card flips to Ready.
-     */
-    fun onResumed() = autoArm()
+    /** Re-check set-up when the app returns to the foreground, e.g. after pairing from the shade. */
+    fun onResumed() = refresh()
 
     /**
      * Start the notification pairing flow: post the direct-reply pairing notification and tell the
@@ -94,18 +98,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelPairing() {
         PairingNotification.cancel(getApplication())
         extra.update { it.copy(pairing = PairingUi.Idle, message = null) }
-    }
-
-    /**
-     * Human-readable detail for the message area. The [StatusSection] title already fully describes
-     * the armed / needs-wireless-debugging / needs-pairing states, so we return null for those to
-     * avoid duplicating that copy; only [ArmState.Failed] carries extra detail worth surfacing.
-     */
-    private fun messageFor(state: ArmState): String? = when (state) {
-        is ArmState.Failed -> "Arm failed: ${state.msg}"
-        is ArmState.Armed,
-        is ArmState.NeedsWirelessDebugging,
-        is ArmState.NeedsPairing -> null
     }
 
     fun setDelay(min: Int) = viewModelScope.launch { repo.update { it.copy(offDelayMinutes = min) } }

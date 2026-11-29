@@ -21,9 +21,10 @@ Crucially, it toggles the hotspot **you already configured in Settings** — sam
 
 ## Tested and working ✅
 
-- **Phone:** Google Pixel 7a, Android 16
+- **Phone:** Google Pixel 7a, Android 17
 - **Car:** Tesla
 - **Result:** Get in → hotspot on → Tesla online. Get out → hotspot off. Verified end-to-end on real hardware.
+- **Note:** The on-demand USB debugging model described below has not yet been through a full on-device verification pass; the results will be recorded here once it has.
 
 Other phones/Android versions *should* work but haven't been tested — see [Contributing](#contributing).
 
@@ -41,17 +42,17 @@ Before you build anything, check whether your phone already handles it. If it do
 Toggling the hotspot needs a privilege normal apps aren't allowed to have. On a **rooted** phone this is easy; this app is for the other 99% of us. Instead it borrows the Android **shell** user's privileges the same way [Shizuku](https://shizuku.rikka.app/) does — but self-contained, with no second app to install:
 
 1. **One-time pairing** — you turn on Wireless debugging and type a 6-digit code **into a notification** (a deliberate trick: the pairing dialog dies the instant you leave it, and the notification shade doesn't count as leaving). After this, your key is stored and you never pair again.
-2. **Arming** — the app launches a tiny background helper (a "daemon") running as the shell user. It survives on its own and talks to the app over a local, token-authenticated loopback connection.
-3. **Toggling** — the helper flips your saved hotspot via Android's tethering framework. This part works even with Wi-Fi and Wireless debugging **off** — perfect for when you're out driving.
+2. **Set-up** — right after pairing, and again after each reboot, the app sets itself up while you are on your home Wi-Fi. It briefly switches Wireless debugging on, uses it to get things ready, and switches it off again. Android shows a one-time "Allow wireless debugging on this network?" dialog for each home access point; after you accept it, later set-ups need no interaction. The debugging port the app uses is restricted to the phone itself (loopback), and the app refuses to finish set-up if it cannot confirm that.
+3. **Toggling** — when your car connects, the app switches **USB debugging** on for a few seconds, uses it to flip your saved hotspot through Android's tethering framework, and switches USB debugging off again. This works with Wi-Fi off and while you are out driving. **Developer options stays enabled** the whole time; the app only changes the USB debugging switch inside it, and only for those few seconds per hotspot switch.
 
-The only recurring chore: after a **reboot**, flip Wireless debugging on for a few seconds so the app can re-launch its helper (it re-arms automatically — no re-pairing). The app nudges you with a notification and a one-tap shortcut. Between reboots, leave it off and forget it exists.
+If the phone reboots while you are away from home, the app can't set itself up (it only tries on a known home Wi-Fi). Until the phone is back on home Wi-Fi, a trigger shows a notification with a manual hotspot switch instead. Once you are home, the app sets itself up again on its own — no re-pairing.
 
 ## Setup
 
 1. Configure your phone's hotspot normally (SSID + password) in Android Settings, and pair your Tesla to it once.
 2. Install the app (build it yourself for now — see below).
 3. Open it, follow the on-screen steps to turn on **Wireless debugging** and **Pair device with pairing code** — type the code into the Auto-Hotspot **notification**, keeping the pairing dialog open.
-4. It arms itself and says **"Ready."** Turn Wireless debugging back off.
+4. The app sets itself up and says **"Ready — hotspot control active."** It switches Wireless debugging off again by itself. If Android asks "Allow wireless debugging on this network?", accept it for your home Wi-Fi.
 5. Pick your car's Bluetooth device and/or enable the wireless-charger trigger, set your off-delay, and you're done.
 
 ### Building

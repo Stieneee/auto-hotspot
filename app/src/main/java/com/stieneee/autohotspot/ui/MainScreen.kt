@@ -16,7 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.stieneee.autohotspot.core.ActivityEvent
-import com.stieneee.autohotspot.privilege.ArmState
+import com.stieneee.autohotspot.privilege.SetupOutcome
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,7 +29,7 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     val scroll = rememberScrollState()
 
     // When the app returns to the foreground (e.g. after the user pairs via the notification while
-    // the pair dialog was open), re-check arm status so the status card flips to Ready once armed.
+    // the pair dialog was open), re-check set-up so the status card flips to Ready once done.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.onResumed() }
 
     Column(
@@ -180,61 +180,33 @@ private fun ActivityRow(e: ActivityEvent) {
 }
 
 /**
- * Status card body, driven by [UiState.armState]. Shows "Ready" when armed, a one-tap deep-link
- * when wireless debugging must be turned on, and the code-only pairing section when the device
- * is not paired.
+ * Status card body, driven by [UiState.setup] and [UiState.busy] through [statusCopy]. Shows the
+ * code-only pairing section when the device is not paired.
  */
 @Composable
 private fun StatusSection(ui: UiState, vm: MainViewModel, ctx: Context) {
-    val state = ui.armState
-    when (state) {
-        is ArmState.Armed -> {
-            Text("✓ Ready — hotspot control active", style = MaterialTheme.typography.titleMedium)
+    val copy = statusCopy(ui.setup, ui.busy)
+    if (ui.setup == null) {
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(Modifier.size(20.dp))
+            Text(copy.title, style = MaterialTheme.typography.titleMedium)
         }
-
-        is ArmState.NeedsWirelessDebugging -> {
-            Text("Turn on Wireless debugging to finish", style = MaterialTheme.typography.titleMedium)
-            Button(onClick = { openDeveloperOptions(ctx) }) {
-                Text("Open Wireless debugging settings")
-            }
-            OutlinedButton(onClick = vm::autoArm) { Text("Re-arm") }
-        }
-
-        is ArmState.NeedsPairing -> {
-            Text("Pair this device to continue", style = MaterialTheme.typography.titleMedium)
-        }
-
-        is ArmState.Failed -> {
-            Text("Could not arm the daemon", style = MaterialTheme.typography.titleMedium)
-            ui.message?.let { Text(it) }
-            OutlinedButton(onClick = vm::autoArm) { Text("Re-arm") }
-        }
-
-        null -> {
-            // autoArm() still in flight on first open.
-            Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(20.dp))
-                Text("Checking status…")
-            }
-            // Never-paired devices land here after a Failed/NeedsPairing too, but while null we
-            // just wait; the message (if any) is still worth showing.
-        }
+    } else {
+        Text(copy.title, style = MaterialTheme.typography.titleMedium)
+    }
+    (ui.setup as? SetupOutcome.Failed)?.let { Text(it.msg, style = MaterialTheme.typography.bodySmall) }
+    if (copy.showTryNow) {
+        OutlinedButton(onClick = vm::refresh, enabled = !ui.busy) { Text("Try now") }
     }
 
     // Show the notification pairing flow whenever the device needs pairing, or the user has an
-    // in-progress pairing (posted the notification) regardless of the last arm classification.
-    if (state !is ArmState.Armed &&
-        (state is ArmState.NeedsPairing || ui.pairing == PairingUi.AwaitingCodeViaNotification)
-    ) {
+    // in-progress pairing (posted the notification) regardless of the last set-up result.
+    if (copy.showPairing || ui.pairing == PairingUi.AwaitingCodeViaNotification) {
         PairingSection(ui, vm, ctx)
     }
 
-    // Surface the latest human-readable message under every non-armed state (armed already says
-    // "Ready"). Avoid duplicating it for Failed, which prints it inline above.
-    if (state !is ArmState.Armed && state !is ArmState.Failed) {
-        ui.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    }
+    ui.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
 
 /**
