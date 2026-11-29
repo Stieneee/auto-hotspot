@@ -31,6 +31,9 @@ class HotspotDaemonClient(
         }.getOrNull()
     }
 
+    /** Asks the helper to exit. True when it acknowledged. Not part of [Hotspot]. */
+    suspend fun shutdown(): Boolean = exchange("EXIT") == "OK"
+
     override suspend fun on(cfg: SoftApConfig): HotspotResult {
         // Always try the saved (Settings-configured) hotspot first. Only when the
         // daemon reports the saved path is unsupported AND the user configured a

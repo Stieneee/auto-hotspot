@@ -74,6 +74,7 @@ public final class DaemonMain {
         InputStream rawIn = client.getInputStream();
         OutputStream out = client.getOutputStream();
         String response;
+        boolean exitAfterReply = false;
         try {
             // Request line: <token>\t<command>. The command may itself contain tabs
             // (e.g. START\tssid\t...), so split only on the FIRST tab. Read with a hard byte
@@ -122,6 +123,10 @@ public final class DaemonMain {
                         ? "ERR stop" : "OK";
             } else if (command.equals("STATUS")) {
                 response = savedStatus();
+            } else if (command.equals("EXIT")) {
+                // End of the app's session: reply first, then terminate (see below).
+                response = "OK";
+                exitAfterReply = true;
             } else {
                 response = "ERR unknown";
             }
@@ -130,6 +135,10 @@ public final class DaemonMain {
             response = "ERR " + firstLine(msg == null ? e.getClass().getSimpleName() : msg);
         }
         writeLine(out, response);
+        if (exitAfterReply) {
+            try { client.close(); } catch (Exception ignored) {}
+            System.exit(0);
+        }
     }
 
     // Write exactly one '\n'-terminated reply and flush.

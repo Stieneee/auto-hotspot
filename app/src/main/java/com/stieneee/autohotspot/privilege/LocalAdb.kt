@@ -23,6 +23,8 @@ interface LocalAdb {
     suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean
     suspend fun connectAndLaunchHelper(): LaunchResult
     suspend fun disconnect()
+    /** Best-effort: asks the helper launched for this session to exit. Never throws on failure. */
+    suspend fun stopHelper()
 
     companion object {
         const val ADB_PORT = 5555
@@ -95,6 +97,10 @@ class LibadbLocalAdb(context: Context) : LocalAdb {
             rotateToken = { DaemonToken.rotate(appContext) },
             launch = { launcher.arm(HOST, LocalAdb.ADB_PORT) },
         )
+    }
+
+    override suspend fun stopHelper() {
+        HotspotDaemonClient(appContext).shutdown()
     }
 
     override suspend fun disconnect() {

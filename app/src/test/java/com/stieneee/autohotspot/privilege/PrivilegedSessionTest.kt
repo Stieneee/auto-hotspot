@@ -41,6 +41,8 @@ private class FakeAdb : LocalAdb {
     var opensAfterEnable = true
     var launch: LaunchResult = LaunchResult.Ok
     var disconnects = 0
+    val calls = mutableListOf<String>()
+    var stopHelperThrows = false
     val awaitOpenCalls = mutableListOf<Long>()
     val awaitClosedCalls = mutableListOf<Pair<Boolean, Long>>()
     override suspend fun portOpen() = open
@@ -55,7 +57,11 @@ private class FakeAdb : LocalAdb {
         return this.open == open
     }
     override suspend fun connectAndLaunchHelper() = launch
-    override suspend fun disconnect() { disconnects++ }
+    override suspend fun disconnect() { disconnects++; calls += "disconnect" }
+    override suspend fun stopHelper() {
+        calls += "stopHelper"
+        if (stopHelperThrows) error("stop failed")
+    }
 }
 
 private class FakeStore(var state: PrivilegeState) : PrivilegeStateStore {
@@ -185,6 +191,49 @@ class PrivilegedSessionTest {
         assertTrue(store.state.sessionInProgress)
         switches.offWriteResult = true
         assertTrue(session().recoverIfInterrupted())
+        assertFalse(store.state.sessionInProgress)
+    }
+
+    private fun stops() = adb.calls.count { it == "stopHelper" }
+
+    @Test fun stopsHelperBeforeDisconnectingOnSuccess() = runTest {
+        session().run { 1 }
+        assertEquals(listOf("stopHelper", "disconnect"), adb.calls)
+    }
+
+    @Test fun stopsHelperWhenBlockThrowsAndWhenCancelled() = runTest {
+        session().run<Int> { error("boom") }
+        assertEquals(1, stops())
+        val job = launch { session().run { awaitCancellation() } }
+        runCurrent()
+        job.cancelAndJoin()
+        assertEquals(2, stops())
+    }
+
+    @Test fun stopsHelperEvenWhenDebuggingWasAlreadyOn() = runTest {
+        adb.open = true
+        session().run { 1 }
+        assertEquals(1, stops())
+        assertTrue(switches.usbWrites.isEmpty())
+    }
+
+    @Test fun doesNotStopHelperWhenNothingWasLaunched() = runTest {
+        adb.launch = LaunchResult.Unauthorised
+        session().run { 1 }
+        assertEquals(0, stops())
+        switches.boot = 2
+        session().run { 1 }
+        assertEquals(0, stops())
+        switches.boot = 1
+        adb.opensAfterEnable = false
+        session().run { 1 }
+        assertEquals(0, stops())
+    }
+
+    @Test fun stopHelperFailureDoesNotSkipSwitchOff() = runTest {
+        adb.stopHelperThrows = true
+        session().run { 1 }
+        assertEquals(listOf(true, false), switches.usbWrites)
         assertFalse(store.state.sessionInProgress)
     }
 }

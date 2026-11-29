@@ -47,6 +47,7 @@ class PrivilegedSession(
                 return@withLock SessionResult.NotPrimed
             }
             var owned = false
+            var launched = false
             try {
                 // A stale in-progress record means an earlier session of ours switched it on and
                 // died, so an open port is ours to switch off.
@@ -64,7 +65,7 @@ class PrivilegedSession(
                 when (val launch = adb.connectAndLaunchHelper()) {
                     LaunchResult.Unauthorised -> return@withLock SessionResult.NeedsPairing
                     is LaunchResult.Failed -> return@withLock SessionResult.Failed(launch.msg)
-                    LaunchResult.Ok -> Unit
+                    LaunchResult.Ok -> launched = true
                 }
                 val value = try {
                     block(hotspot)
@@ -76,7 +77,7 @@ class PrivilegedSession(
                 store.update { it.copy(lastSessionAtMs = now()) }
                 SessionResult.Done(value)
             } finally {
-                withContext(NonCancellable) { cleanUp(owned) }
+                withContext(NonCancellable) { cleanUp(owned, launched) }
             }
         }
 
@@ -89,7 +90,9 @@ class PrivilegedSession(
     }
 
     /** Each step is isolated so one failure cannot skip the switch-off. */
-    private suspend fun cleanUp(owned: Boolean) {
+    private suspend fun cleanUp(owned: Boolean, launched: Boolean) {
+        // The helper outlives the session when the owner's own debugging keeps adbd up.
+        if (launched) runCatching { adb.stopHelper() }
         runCatching { adb.disconnect() }
         if (!owned) return
         // Keep the in-progress record if the switch-off failed, so recovery retries it.
