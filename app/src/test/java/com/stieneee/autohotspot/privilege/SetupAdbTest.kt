@@ -1,5 +1,7 @@
 package com.stieneee.autohotspot.privilege
 
+import java.net.InetAddress
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,5 +15,11 @@ class SetupAdbTest {
         for (out in listOf("", "\n", "tcp:5555", "tcp:localhost:5555,tcp:5555")) {
             assertFalse(out, listenerPropertyApplied(out))
         }
+    }
+
+    @Test fun probesEverythingButLoopbackAndAnyLocal() {
+        val all = listOf("127.0.0.1", "::1", "192.168.0.26", "10.1.1.72", "fe80::1", "0.0.0.0")
+            .map { InetAddress.getByName(it) }
+        assertEquals(all.subList(2, 5), addressesToProbe(all))
     }
 }

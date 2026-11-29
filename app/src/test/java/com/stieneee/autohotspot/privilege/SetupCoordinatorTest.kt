@@ -7,6 +7,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -27,6 +28,7 @@ class SetupCoordinatorTest {
 
     private fun TestScope.coordinator(): SetupCoordinator {
         switches.clock = { testScheduler.currentTime }
+        adb.log = switches.log
         return SetupCoordinator(switches, probe, adb, localAdb, store, { logs += it }, { NOW })
     }
 
@@ -118,24 +120,73 @@ class SetupCoordinatorTest {
         assertTrue(logs.all { '\n' !in it })
     }
 
-    @Test fun listenerExposedOnWifiFailsClosedAndDropsTcpMode() = runTest {
-        probe.wifiAddress = "192.168.0.26"; adb.reachableOnWifi = true
+    @Test fun exposedListenerFailsClosedAndRollsBackBeforeWirelessOff() = runTest {
+        adb.reachableOffLoopback = true
         assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
         assertNull(store.state.primedBootCount)
+        assertEquals(1, adb.dropTcpModeCalls)
+        assertTrue(switches.log.indexOf("dropTcpMode") < switches.log.indexOf("wireless:false"))
+        assertTrue(switches.log.indexOf("dropTcpMode") < switches.log.indexOf("disconnect"))
+    }
+
+    @Test fun loopbackPortNeverOpeningRollsBack() = runTest {
+        localAdb.opensAfterEnable = false
+        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
+        assertEquals(1, adb.dropTcpModeCalls)
+    }
+
+    @Test fun listenerNotAppliedDoesNotRollBack() = runTest {
+        adb.listenerWorks = false
+        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
+        assertEquals(0, adb.dropTcpModeCalls)
+    }
+
+    @Test fun exceptionAfterTcpRequestRollsBack() = runTest {
+        val failing = object : LocalAdb by localAdb {
+            override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean = error("boom")
+        }
+        val c = SetupCoordinator(switches, probe, adb, failing, store, { logs += it }, { NOW })
+        switches.clock = { testScheduler.currentTime }
+        assertTrue(c.ensureReady(false) is SetupOutcome.Failed)
         assertEquals(1, adb.dropTcpModeCalls)
         assertEquals(listOf(true, false), switches.wirelessWrites)
     }
 
-    @Test fun listenerLoopbackOnlySucceeds() = runTest {
-        probe.wifiAddress = "192.168.0.26"; adb.reachableOnWifi = false
+    @Test fun cancellationAfterTcpRequestRollsBack() = runTest {
+        val hang = object : LocalAdb by localAdb {
+            override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean = awaitCancellation()
+        }
+        val c = SetupCoordinator(switches, probe, adb, hang, store, { logs += it }, { NOW })
+        val job = launch { c.ensureReady(false) }
+        advanceTimeBy(2_000)
+        runCurrent()
+        job.cancelAndJoin()
+        assertEquals(1, adb.dropTcpModeCalls)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
+    @Test fun successDoesNotRollBack() = runTest {
         assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
         assertEquals(0, adb.dropTcpModeCalls)
     }
 
-    @Test fun noWifiAddressSkipsTheExposureCheck() = runTest {
-        probe.wifiAddress = null
+    @Test fun rollbackFailureDoesNotSkipWirelessOff() = runTest {
+        adb.reachableOffLoopback = true; adb.dropTcpModeThrows = true
+        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+        assertEquals(1, adb.disconnectCalls)
+    }
+
+    @Test fun stillExposedAfterRollbackIsLogged() = runTest {
+        adb.reachableOffLoopback = true
+        coordinator().ensureReady(false)
+        assertTrue("Set-up failed: debugging port could not be closed" in logs)
+    }
+
+    @Test fun listenerLoopbackOnlySucceeds() = runTest {
+        adb.reachableOffLoopback = false
         assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
-        assertEquals(0, adb.portReachableCalls)
+        assertEquals(0, adb.dropTcpModeCalls)
     }
 
     @Test fun alreadyPrimedDoesNothing() = runTest {

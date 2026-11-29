@@ -5,7 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 
 sealed interface TlsResult {
@@ -18,14 +20,21 @@ sealed interface TlsResult {
 internal fun listenerPropertyApplied(getpropOutput: String): Boolean =
     getpropOutput.trim() == "tcp:localhost:5555"
 
+/** Every local address that is not loopback or the any-local address. */
+internal fun addressesToProbe(all: List<InetAddress>): List<InetAddress> =
+    all.filter { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+
 /** The adb-over-TLS steps of set-up, which need Wireless debugging on. */
 interface SetupAdb {
     suspend fun connectTls(timeoutMs: Long): TlsResult
     suspend fun grantPermission(): Boolean
     suspend fun enableListener(): Boolean
-    /** Plain TCP connect to host:5555 with a 500 ms timeout. */
-    suspend fun portReachableOn(host: String): Boolean
-    /** Best-effort adb `usb:` request: adbd leaves TCP mode. */
+    /**
+     * True when port 5555 accepts a connection on any local non-loopback address, or when that
+     * cannot be verified. False means nothing but the phone itself can reach the listener.
+     */
+    suspend fun listenerReachableOffLoopback(): Boolean
+    /** Best-effort rollback of [enableListener]: adbd back to USB mode, listener property cleared. Never throws. */
     suspend fun dropTcpMode()
     suspend fun disconnect()
 }
@@ -68,15 +77,31 @@ class LibadbSetupAdb(context: Context) : SetupAdb {
         return true
     }
 
-    override suspend fun portReachableOn(host: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            Socket().use { it.connect(InetSocketAddress(host, LocalAdb.ADB_PORT), 500) }
-            true
-        }.getOrDefault(false)
+    override suspend fun listenerReachableOffLoopback(): Boolean = withContext(Dispatchers.IO) {
+        val addresses = try {
+            val all = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { it.isUp }
+                .flatMap { it.inetAddresses.toList() }
+            addressesToProbe(all)
+        } catch (e: Exception) {
+            return@withContext true
+        }
+        addresses.any { address ->
+            runCatching {
+                Socket().use { it.connect(InetSocketAddress(address, LocalAdb.ADB_PORT), 300) }
+                true
+            }.getOrDefault(false)
+        }
     }
 
     override suspend fun dropTcpMode() {
-        sendRestartRequest("usb:")
+        runCatching {
+            withContext(Dispatchers.IO) { runCatching { AutoHotspotAdbManager.get(appContext).disconnect() } }
+            // adbd closed the old connection when it restarted into TCP mode.
+            AdbManager.autoConnect(appContext, 5_000)
+            AdbManager.autoShell(appContext, listOf("setprop", "service.adb.listen_addrs", "\"\""))
+            sendRestartRequest("usb:")
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     /** Opens the adb service and reads it to its end, bounded; timeout, error and end all count as sent. */

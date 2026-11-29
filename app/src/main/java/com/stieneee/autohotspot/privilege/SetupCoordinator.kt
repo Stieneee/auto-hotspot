@@ -80,14 +80,27 @@ class SetupCoordinator(
         afterPairing: Boolean,
     ): SetupOutcome {
         log("Set-up started")
-        val step = try {
-            runSetup(decision, fingerprint)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            failed(e.message ?: e.toString(), "unexpected error (${e::class.java.simpleName})")
+        var tcpRequested = false
+        var step: Step? = null
+        try {
+            step = try {
+                runSetup(decision, fingerprint) { tcpRequested = true }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed(e.message ?: e.toString(), "unexpected error (${e::class.java.simpleName})")
+            }
         } finally {
             withContext(NonCancellable) {
+                // Order matters: the rollback reconnects over TLS, which needs Wireless debugging on.
+                if (tcpRequested && step?.outcome != SetupOutcome.Ready) {
+                    runCatching { adb.dropTcpMode() }
+                    if ((step?.outcome as? SetupOutcome.Failed)?.msg == NOT_RESTRICTED &&
+                        runCatching { adb.listenerReachableOffLoopback() }.getOrDefault(true)
+                    ) {
+                        log("Set-up failed: debugging port could not be closed")
+                    }
+                }
                 runCatching { adb.disconnect() }
                 if (decision.switchWirelessOffAfter || afterPairing) {
                     runCatching { switches.setWirelessDebugging(false) }
@@ -98,7 +111,11 @@ class SetupCoordinator(
         return step.outcome
     }
 
-    private suspend fun runSetup(decision: SetupDecision.Attempt, fingerprint: String?): Step {
+    private suspend fun runSetup(
+        decision: SetupDecision.Attempt,
+        fingerprint: String?,
+        onTcpRequested: () -> Unit,
+    ): Step {
         if (decision.switchWirelessOn) {
             if (!switches.setWirelessDebugging(true)) {
                 return failed("could not switch Wireless debugging on", "could not switch Wireless debugging on")
@@ -120,15 +137,12 @@ class SetupCoordinator(
             adb.grantPermission()
             if (!switches.hasPermission()) return failed("permission not granted", "permission not granted")
         }
-        if (!adb.enableListener() || !localAdb.awaitPort(open = true, LISTENER_BUDGET_MS)) {
+        if (!adb.enableListener()) return failed("listener did not open", "debugging port did not open")
+        onTcpRequested()
+        if (!localAdb.awaitPort(open = true, LISTENER_BUDGET_MS)) {
             return failed("listener did not open", "debugging port did not open")
         }
-        val wifiAddress = probe.wifiAddress()
-        if (wifiAddress != null && adb.portReachableOn(wifiAddress)) {
-            adb.dropTcpMode()
-            val msg = "debugging port is not restricted to the phone"
-            return failed(msg, msg)
-        }
+        if (adb.listenerReachableOffLoopback()) return failed(NOT_RESTRICTED, NOT_RESTRICTED)
         val boot = switches.bootCount()
         val at = now()
         store.update {
@@ -158,6 +172,7 @@ class SetupCoordinator(
         const val TLS_TIMEOUT_MS = 15_000L
         const val LISTENER_BUDGET_MS = 5_000L
         private const val POLL_MS = 1_000L
+        private const val NOT_RESTRICTED = "debugging port is not restricted to the phone"
 
         fun create(context: Context): SetupCoordinator {
             val app = context.applicationContext

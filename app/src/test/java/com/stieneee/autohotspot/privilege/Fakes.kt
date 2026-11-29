@@ -16,6 +16,8 @@ internal class FakeSwitches : DebugSwitches {
     /** Current Wireless debugging value, as the owner or an accepted write left it. */
     var wireless = false
     val wirelessWrites = mutableListOf<Boolean>()
+    /** Ordered record of Wireless writes and rollback steps, shared with [FakeSetupAdb]. */
+    var log = mutableListOf<String>()
     /** False models Android's authorisation dialog: a write of "on" bounces back to off. */
     var wirelessHolds = true
     /** With [wirelessHolds] false, the owner answers the dialog this long after the write. */
@@ -31,6 +33,7 @@ internal class FakeSwitches : DebugSwitches {
     }
     override fun setWirelessDebugging(on: Boolean): Boolean {
         wirelessWrites += on
+        log += "wireless:$on"
         if (!on) {
             wireless = false
             bouncedAt = null
@@ -96,10 +99,8 @@ internal class FakeHotspot : Hotspot {
 internal class FakeProbe : NetworkProbe {
     var wifi = true
     var fp: String? = "home"
-    var wifiAddress: String? = null
     override fun onWifi() = wifi
     override fun fingerprint() = fp
-    override fun wifiAddress() = wifiAddress
 }
 
 internal class FakeSetupAdb : SetupAdb {
@@ -110,9 +111,10 @@ internal class FakeSetupAdb : SetupAdb {
     var grantCalls = 0
     var listenerCalls = 0
     var disconnectCalls = 0
-    var reachableOnWifi = false
-    var portReachableCalls = 0
+    var reachableOffLoopback = false
     var dropTcpModeCalls = 0
+    var dropTcpModeThrows = false
+    var log = mutableListOf<String>()
     /** When set, a working grant flips this fake's permission on, like the real grant would. */
     var grantSetsPermissionOn: FakeSwitches? = null
     override suspend fun connectTls(timeoutMs: Long): TlsResult { tlsCalls++; return tls }
@@ -122,7 +124,11 @@ internal class FakeSetupAdb : SetupAdb {
         return grantWorks
     }
     override suspend fun enableListener(): Boolean { listenerCalls++; return listenerWorks }
-    override suspend fun portReachableOn(host: String): Boolean { portReachableCalls++; return reachableOnWifi }
-    override suspend fun dropTcpMode() { dropTcpModeCalls++ }
-    override suspend fun disconnect() { disconnectCalls++ }
+    override suspend fun listenerReachableOffLoopback() = reachableOffLoopback
+    override suspend fun dropTcpMode() {
+        dropTcpModeCalls++
+        log += "dropTcpMode"
+        if (dropTcpModeThrows) error("rollback failed")
+    }
+    override suspend fun disconnect() { disconnectCalls++; log += "disconnect" }
 }
