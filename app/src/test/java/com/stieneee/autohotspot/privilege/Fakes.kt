@@ -1,0 +1,121 @@
+package com.stieneee.autohotspot.privilege
+
+import com.stieneee.autohotspot.core.HotspotState
+import com.stieneee.autohotspot.core.PrivilegeState
+import com.stieneee.autohotspot.core.SoftApConfig
+import com.stieneee.autohotspot.data.PrivilegeStateStore
+
+internal class FakeSwitches : DebugSwitches {
+    var permission = true
+    var boot = 1
+    val usbWrites = mutableListOf<Boolean>()
+    var onUsbWrite: (Boolean) -> Unit = {}
+    var onWriteResult = true
+    var offWriteResult = true
+
+    /** Current Wireless debugging value, as the owner or an accepted write left it. */
+    var wireless = false
+    val wirelessWrites = mutableListOf<Boolean>()
+    /** False models Android's authorisation dialog: a write of "on" bounces back to off. */
+    var wirelessHolds = true
+    /** With [wirelessHolds] false, the owner answers the dialog this long after the write. */
+    var wirelessComesOnAfterMs: Long? = null
+    var clock: () -> Long = { 0L }
+    private var bouncedAt: Long? = null
+
+    override fun hasPermission() = permission
+    override fun setUsbDebugging(on: Boolean): Boolean {
+        onUsbWrite(on)
+        usbWrites += on
+        return if (on) onWriteResult else offWriteResult
+    }
+    override fun setWirelessDebugging(on: Boolean): Boolean {
+        wirelessWrites += on
+        if (!on) {
+            wireless = false
+            bouncedAt = null
+        } else if (wirelessHolds) {
+            wireless = true
+        } else {
+            bouncedAt = clock()
+        }
+        return true
+    }
+    override fun wirelessDebuggingOn(): Boolean {
+        val at = bouncedAt
+        val after = wirelessComesOnAfterMs
+        if (at != null && after != null && clock() - at >= after) wireless = true
+        return wireless
+    }
+    override fun bootCount() = boot
+}
+
+internal class FakeAdb : LocalAdb {
+    var open = false
+    var opensAfterEnable = true
+    var launch: LaunchResult = LaunchResult.Ok
+    var disconnects = 0
+    val calls = mutableListOf<String>()
+    var stopHelperThrows = false
+    val awaitOpenCalls = mutableListOf<Long>()
+    val awaitClosedCalls = mutableListOf<Pair<Boolean, Long>>()
+    override suspend fun portOpen() = open
+    override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean {
+        if (open) {
+            awaitOpenCalls += budgetMs
+            if (opensAfterEnable) this.open = true
+        } else {
+            awaitClosedCalls += false to budgetMs
+            this.open = false
+        }
+        return this.open == open
+    }
+    override suspend fun connectAndLaunchHelper() = launch
+    override suspend fun disconnect() { disconnects++; calls += "disconnect" }
+    override suspend fun stopHelper() {
+        calls += "stopHelper"
+        if (stopHelperThrows) error("stop failed")
+    }
+}
+
+internal class FakeStore(var state: PrivilegeState) : PrivilegeStateStore {
+    val history = mutableListOf<PrivilegeState>()
+    override suspend fun current() = state
+    override suspend fun update(transform: (PrivilegeState) -> PrivilegeState) {
+        state = transform(state)
+        history += state
+    }
+}
+
+internal class FakeHotspot : Hotspot {
+    override suspend fun on(cfg: SoftApConfig) = HotspotResult.Ok
+    override suspend fun off() = HotspotResult.Ok
+    override suspend fun status() = HotspotState.OFF
+}
+
+internal class FakeProbe : NetworkProbe {
+    var wifi = true
+    var fp: String? = "home"
+    override fun onWifi() = wifi
+    override fun fingerprint() = fp
+}
+
+internal class FakeSetupAdb : SetupAdb {
+    var tls: TlsResult = TlsResult.Ok
+    var grantWorks = true
+    var listenerWorks = true
+    var tlsCalls = 0
+    var grantCalls = 0
+    var listenerCalls = 0
+    var disconnectCalls = 0
+    /** When set, a working grant flips this fake's permission on, like the real grant would. */
+    var grantSetsPermissionOn: FakeSwitches? = null
+    override suspend fun connectTls(timeoutMs: Long): TlsResult { tlsCalls++; return tls }
+    override suspend fun grantPermission(): Boolean {
+        grantCalls++
+        if (grantWorks) grantSetsPermissionOn?.permission = true
+        return grantWorks
+    }
+    override suspend fun enableListener(): Boolean { listenerCalls++; return listenerWorks }
+    override suspend fun disconnect() { disconnectCalls++ }
+}

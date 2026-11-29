@@ -1,9 +1,6 @@
 package com.stieneee.autohotspot.privilege
 
-import com.stieneee.autohotspot.core.HotspotState
 import com.stieneee.autohotspot.core.PrivilegeState
-import com.stieneee.autohotspot.core.SoftApConfig
-import com.stieneee.autohotspot.data.PrivilegeStateStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -17,67 +14,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private const val NOW = 1_000L
-
-private class FakeSwitches : DebugSwitches {
-    var permission = true
-    var boot = 1
-    val usbWrites = mutableListOf<Boolean>()
-    var onUsbWrite: (Boolean) -> Unit = {}
-    var onWriteResult = true
-    var offWriteResult = true
-    override fun hasPermission() = permission
-    override fun setUsbDebugging(on: Boolean): Boolean {
-        onUsbWrite(on)
-        usbWrites += on
-        return if (on) onWriteResult else offWriteResult
-    }
-    override fun setWirelessDebugging(on: Boolean) = true
-    override fun wirelessDebuggingOn() = false
-    override fun bootCount() = boot
-}
-
-private class FakeAdb : LocalAdb {
-    var open = false
-    var opensAfterEnable = true
-    var launch: LaunchResult = LaunchResult.Ok
-    var disconnects = 0
-    val calls = mutableListOf<String>()
-    var stopHelperThrows = false
-    val awaitOpenCalls = mutableListOf<Long>()
-    val awaitClosedCalls = mutableListOf<Pair<Boolean, Long>>()
-    override suspend fun portOpen() = open
-    override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean {
-        if (open) {
-            awaitOpenCalls += budgetMs
-            if (opensAfterEnable) this.open = true
-        } else {
-            awaitClosedCalls += false to budgetMs
-            this.open = false
-        }
-        return this.open == open
-    }
-    override suspend fun connectAndLaunchHelper() = launch
-    override suspend fun disconnect() { disconnects++; calls += "disconnect" }
-    override suspend fun stopHelper() {
-        calls += "stopHelper"
-        if (stopHelperThrows) error("stop failed")
-    }
-}
-
-private class FakeStore(var state: PrivilegeState) : PrivilegeStateStore {
-    val history = mutableListOf<PrivilegeState>()
-    override suspend fun current() = state
-    override suspend fun update(transform: (PrivilegeState) -> PrivilegeState) {
-        state = transform(state)
-        history += state
-    }
-}
-
-private class FakeHotspot : Hotspot {
-    override suspend fun on(cfg: SoftApConfig) = HotspotResult.Ok
-    override suspend fun off() = HotspotResult.Ok
-    override suspend fun status() = HotspotState.OFF
-}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PrivilegedSessionTest {
