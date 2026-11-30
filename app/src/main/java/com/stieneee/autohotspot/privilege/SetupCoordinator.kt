@@ -64,7 +64,8 @@ class SetupCoordinator(
         val state = store.current()
         if (!state.wirelessOffOwed) return@withLock false
         val since = state.wirelessOffOwedSinceMs
-        if (since != null && now() - since < DEBT_GRACE_MS) return@withLock false
+        // A negative age (the clock moved backwards) counts as expired, never as young forever.
+        if (since != null && now() - since in 0 until DEBT_GRACE_MS) return@withLock false
         settleLocked()
     }
 

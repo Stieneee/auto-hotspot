@@ -160,6 +160,14 @@ class SetupCoordinatorTest {
         assertNull(store.state.wirelessOffOwedSinceMs)
     }
 
+    @Test fun clockMovedBackwardsDoesNotExtendTheGracePeriod() = runTest {
+        store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = NOW + 10 * 60_000)
+        switches.wireless = true
+        assertTrue(coordinator().settleWirelessDebt())
+        assertEquals(listOf(false), switches.wirelessWrites)
+        assertFalse(store.state.wirelessOffOwed)
+    }
+
     @Test fun standaloneSettleOfAnOldDebtThatCannotBeWrittenPrompts() = runTest {
         store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = NOW - graceMs)
         switches.wirelessOffWriteResult = false
