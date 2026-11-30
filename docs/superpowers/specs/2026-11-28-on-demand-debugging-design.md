@@ -352,3 +352,24 @@ port"); nothing has been built for it.
 
 Clean-up: `adb usb` returned adbd to USB mode; port 5555 refused on loopback
 and on Wi-Fi afterwards; `service.adb.tcp.port` reads 0.
+
+## Owner decision on the listener (2026-11-29)
+
+After the result above, the owner chose plain TCP mode ("option 1") over a
+different mechanism or a Wi-Fi-only app, with these consequences stated and
+accepted:
+
+- adbd listens on port 5555 on all of the phone's network interfaces
+  whenever it runs: for the seconds of each hotspot switch, and for as long
+  as the owner has USB or Wireless debugging on themselves, until the next
+  reboot.
+- The adb key check is the protection: only keys authorised on the phone
+  are accepted.
+- The owner should avoid leaving debugging on while connected to networks
+  they do not control.
+
+This supersedes "Scope of the open port" in section 2 and the "listener
+fails closed" entry under "Changes made during implementation": set-up no
+longer sets or reads back a listen property and no longer checks for
+exposure, because the port is expected to be reachable. The one-way request
+gate, the loopback port check and the rollback on failure remain.
