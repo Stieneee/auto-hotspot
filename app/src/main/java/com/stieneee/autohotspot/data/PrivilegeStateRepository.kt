@@ -28,6 +28,7 @@ class DataStorePrivilegeStateStore(context: Context) : PrivilegeStateStore {
         val lastSession = longPreferencesKey("lastSessionAtMs")
         val lastBoot = intPreferencesKey("lastSeenBootCount")
         val wirelessOwed = booleanPreferencesKey("wirelessOffOwed")
+        val wirelessOwedSince = longPreferencesKey("wirelessOffOwedSinceMs")
         val wirelessNotified = booleanPreferencesKey("wirelessLeftOnNotified")
         val pairingLost = booleanPreferencesKey("pairingLost")
         val portMisses = intPreferencesKey("portMisses")
@@ -47,6 +48,7 @@ class DataStorePrivilegeStateStore(context: Context) : PrivilegeStateStore {
         lastSeenBootCount = p[Keys.lastBoot],
         // Absent keys (existing installs) read as the safe defaults: nothing owed, nothing lost.
         wirelessOffOwed = p[Keys.wirelessOwed] ?: false,
+        wirelessOffOwedSinceMs = p[Keys.wirelessOwedSince],
         wirelessLeftOnNotified = p[Keys.wirelessNotified] ?: false,
         pairingLost = p[Keys.pairingLost] ?: false,
         portMisses = p[Keys.portMisses] ?: 0,
@@ -73,6 +75,7 @@ class DataStorePrivilegeStateStore(context: Context) : PrivilegeStateStore {
             prefs.put(Keys.lastSession, next.lastSessionAtMs)
             prefs.put(Keys.lastBoot, next.lastSeenBootCount)
             prefs[Keys.wirelessOwed] = next.wirelessOffOwed
+            prefs.put(Keys.wirelessOwedSince, next.wirelessOffOwedSinceMs)
             prefs[Keys.wirelessNotified] = next.wirelessLeftOnNotified
             prefs[Keys.pairingLost] = next.pairingLost
             prefs[Keys.portMisses] = next.portMisses

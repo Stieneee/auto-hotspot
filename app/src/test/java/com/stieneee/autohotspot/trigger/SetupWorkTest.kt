@@ -18,6 +18,19 @@ class SetupWorkTest {
         assertEquals(listOf("recover", "settle", "setup", "refresh"), calls)
     }
 
+    @Test fun afterPairingRunSkipsTheSettleStep() = runTest {
+        val calls = mutableListOf<String>()
+        SetupWork.run(
+            { calls += "recover"; false },
+            { calls += "settle"; false },
+            { calls += "setup"; SetupOutcome.Ready },
+            { true },
+            { calls += "refresh" },
+            afterPairing = true,
+        )
+        assertEquals(listOf("recover", "setup", "refresh"), calls)
+    }
+
     @Test fun noRefreshWhenNotReadyOrNotDue() = runTest {
         var refreshed = 0
         SetupWork.run({ false }, { false }, { SetupOutcome.WaitingForKnownWifi }, { true }, { refreshed++ })

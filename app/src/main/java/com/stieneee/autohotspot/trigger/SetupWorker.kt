@@ -15,8 +15,8 @@ import kotlinx.coroutines.CancellationException
 
 object SetupWork {
     /**
-     * One background check: USB crash recovery, then any owed Wireless debugging switch-off, then
-     * set-up, then key keep-fresh if due.
+     * One background check: USB crash recovery, then any owed Wireless debugging switch-off (not
+     * on the post-pairing run), then set-up, then key keep-fresh if due.
      */
     suspend fun run(
         recover: suspend () -> Boolean,
@@ -24,9 +24,13 @@ object SetupWork {
         ensureReady: suspend () -> SetupOutcome,
         keyNeedsRefresh: suspend () -> Boolean,
         refreshKey: suspend () -> Unit,
+        afterPairing: Boolean = false,
     ) {
         recover()
-        settleWireless()
+        // After pairing the debt is fresh and this run's own set-up switches Wireless debugging
+        // off through it; settling first would switch it off (or fail, with no permission yet)
+        // before set-up has had its chance.
+        if (!afterPairing) settleWireless()
         if (ensureReady() is SetupOutcome.Ready && keyNeedsRefresh()) refreshKey()
     }
 
@@ -75,6 +79,7 @@ class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 keyNeedsRefresh = { ReadinessPolicy.keyNeedsRefresh(store.current(), System.currentTimeMillis()) },
                 // The connect itself refreshes the key, so an empty session is enough.
                 refreshKey = { session.run { } },
+                afterPairing = afterPairing,
             )
         } catch (e: CancellationException) {
             throw e

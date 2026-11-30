@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.stieneee.autohotspot.core.ActivityEventType
+import com.stieneee.autohotspot.core.owingWirelessOffAfterPairing
 import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
 import com.stieneee.autohotspot.privilege.AdbManager
@@ -80,7 +81,9 @@ class PairingReplyReceiver : BroadcastReceiver() {
                     // The owner's Wireless debugging is on for pairing and the app has promised to
                     // switch it off. Record that before handing over, so every later run (crash
                     // recovery, the periodic check, an already-primed set-up) honours it.
-                    DataStorePrivilegeStateStore(appContext).update { it.copy(wirelessOffOwed = true) }
+                    DataStorePrivilegeStateStore(appContext).update {
+                        it.owingWirelessOffAfterPairing(System.currentTimeMillis())
+                    }
                     SetupScheduler.recoveryGuard(appContext, SetupScheduler.WIRELESS_RECOVERY).arm()
                     ActivityLog.log(appContext, ActivityEventType.PAIRING, "Paired successfully")
                     PairingNotification.update(appContext, "Paired ✓ — setting up…")

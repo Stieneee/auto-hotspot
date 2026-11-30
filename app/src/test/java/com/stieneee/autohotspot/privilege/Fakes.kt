@@ -37,11 +37,14 @@ internal class FakeSwitches : DebugSwitches {
     var beforeWirelessWrite: (Boolean) -> Unit = {}
     /** False models a missing permission: the off-write is refused and Wireless debugging stays as it was. */
     var wirelessOffWriteResult = true
+    /** True models the real secure-settings write: refused (and nothing changes) without the permission. */
+    var writesNeedPermission = false
     override fun setWirelessDebugging(on: Boolean): Boolean {
         beforeWirelessWrite(on)
         wirelessWrites += on
         log += "wireless:$on"
         if (!on && !wirelessOffWriteResult) return false
+        if (writesNeedPermission && !permission) return false
         if (!on) {
             wireless = false
             bouncedAt = null

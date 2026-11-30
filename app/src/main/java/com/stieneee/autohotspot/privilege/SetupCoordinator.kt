@@ -49,13 +49,24 @@ class SetupCoordinator(
     /** Told when Wireless debugging is owed off but the write was refused (no permission). */
     private val onCannotSwitchOff: () -> Unit = {},
     private val guard: RecoveryGuard = RecoveryGuard.None,
+    /** Told when an owed switch-off has been done, so a "could not switch off" prompt can go. */
+    private val onDebtCleared: () -> Unit = {},
 ) {
     /**
-     * Switches Wireless debugging off if a persisted record says the app owes it, e.g. after a
-     * crash mid-set-up or a pairing whose set-up never finished. Returns true when an off-write was
-     * attempted. A refused write keeps the record and tells the owner (once per debt).
+     * Standalone settle (start-up, the recovery guard's run, the background check): switches
+     * Wireless debugging off if a persisted record says the app owes it, e.g. after a crash
+     * mid-set-up or a pairing whose set-up never ran. A debt younger than [DEBT_GRACE_MS] is left
+     * alone, because the post-pairing set-up that will settle it may not have run yet. Returns
+     * true when an off-write was attempted. A refused write keeps the record and tells the owner
+     * (once per debt).
      */
-    suspend fun settleWirelessDebt(): Boolean = PrivilegeLock.mutex.withLock { settleLocked() }
+    suspend fun settleWirelessDebt(): Boolean = PrivilegeLock.mutex.withLock {
+        val state = store.current()
+        if (!state.wirelessOffOwed) return@withLock false
+        val since = state.wirelessOffOwedSinceMs
+        if (since != null && now() - since < DEBT_GRACE_MS) return@withLock false
+        settleLocked()
+    }
 
     private suspend fun settleLocked(): Boolean {
         if (!store.current().wirelessOffOwed) return false
@@ -68,8 +79,11 @@ class SetupCoordinator(
         val off = runCatching { switches.setWirelessDebugging(false) }.getOrDefault(false)
         if (!store.current().wirelessOffOwed) return
         if (off) {
-            store.update { it.copy(wirelessOffOwed = false, wirelessLeftOnNotified = false) }
+            store.update {
+                it.copy(wirelessOffOwed = false, wirelessOffOwedSinceMs = null, wirelessLeftOnNotified = false)
+            }
             runCatching { guard.disarm() }
+            runCatching { onDebtCleared() }
         } else if (!store.current().wirelessLeftOnNotified) {
             runCatching { onCannotSwitchOff() }
             store.update { it.copy(wirelessLeftOnNotified = true) }
@@ -78,7 +92,11 @@ class SetupCoordinator(
 
     /** Records the debt before Wireless debugging is (or stays) on for the app's sake. */
     private suspend fun oweWirelessOff() {
-        store.update { it.copy(wirelessOffOwed = true) }
+        val at = now()
+        // An existing debt keeps its time; a new one starts now.
+        store.update {
+            it.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = if (it.wirelessOffOwed) it.wirelessOffOwedSinceMs ?: at else at)
+        }
         runCatching { guard.arm() }
     }
 
@@ -116,6 +134,15 @@ class SetupCoordinator(
             )
             // Only after deciding: a stored refusal is what tells a late answer from the owner's own.
             if (ownerPresent) store.update { it.copy(refusal = null) }
+            // Only a new pairing fixes a lost key, so an unattended check does not try (and toggle
+            // Wireless debugging) every time. A late answer to our own dialog is still owed off.
+            if (state.pairingLost && !ownerPresent) {
+                if (decision is SetupDecision.Attempt && !decision.switchWirelessOn && decision.switchWirelessOffAfter) {
+                    oweWirelessOff()
+                }
+                settleLocked()
+                return@withLock SetupOutcome.NeedsPairing
+            }
             // An owed switch-off is honoured on every path before returning.
             when (decision) {
                 SetupDecision.AlreadyPrimed -> { settleLocked(); SetupOutcome.Ready }
@@ -210,7 +237,7 @@ class SetupCoordinator(
     private suspend fun switchWirelessOn(fingerprint: String?, owedAtEntry: Boolean): Step? {
         if (!switches.setWirelessDebugging(true)) {
             // Nothing came on, so this attempt owes nothing (an older debt, if any, stands).
-            if (!owedAtEntry) store.update { it.copy(wirelessOffOwed = false) }
+            if (!owedAtEntry) store.update { it.copy(wirelessOffOwed = false, wirelessOffOwedSinceMs = null) }
             return failed("could not switch Wireless debugging on", "could not switch Wireless debugging on")
         }
         delay(HOLD_CHECK_MS)
@@ -267,6 +294,8 @@ class SetupCoordinator(
     }
 
     companion object {
+        /** A standalone settle leaves a debt this young alone: its set-up may not have run yet. */
+        const val DEBT_GRACE_MS = 90_000L
         const val HOLD_CHECK_MS = 1_500L
         const val DIALOG_WAIT_MS = 60_000L
         const val TLS_TIMEOUT_MS = 15_000L
@@ -290,6 +319,7 @@ class SetupCoordinator(
                 log = { ActivityLog.log(app, ActivityEventType.ARM, it) },
                 workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
                 onCannotSwitchOff = { NotificationFallback.postEnablePrompt(app, FallbackPrompt.WIRELESS_LEFT_ON) },
+                onDebtCleared = { NotificationFallback.cancel(app, FallbackPrompt.WIRELESS_LEFT_ON) },
                 guard = guard ?: SetupScheduler.recoveryGuard(app, SetupScheduler.WIRELESS_RECOVERY),
             )
         }

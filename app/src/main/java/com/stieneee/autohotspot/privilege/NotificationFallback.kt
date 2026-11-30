@@ -27,9 +27,16 @@ object NotificationFallback {
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        val id = if (prompt == FallbackPrompt.WIRELESS_LEFT_ON) WIRELESS_NOTIF_ID else NOTIF_ID
-        context.getSystemService(NotificationManager::class.java).notify(id, n)
+        context.getSystemService(NotificationManager::class.java).notify(idFor(prompt), n)
     }
+
+    /** Removes [prompt]'s notification if it is showing. */
+    fun cancel(context: Context, prompt: FallbackPrompt) {
+        context.getSystemService(NotificationManager::class.java).cancel(idFor(prompt))
+    }
+
+    private fun idFor(prompt: FallbackPrompt): Int =
+        if (prompt == FallbackPrompt.WIRELESS_LEFT_ON) WIRELESS_NOTIF_ID else NOTIF_ID
 
     /** Where tapping the notification lands. */
     private fun destinationFor(context: Context, prompt: FallbackPrompt): Intent = when (prompt) {

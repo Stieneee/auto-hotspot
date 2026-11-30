@@ -2,6 +2,7 @@ package com.stieneee.autohotspot.privilege
 
 import com.stieneee.autohotspot.core.PrivilegeState
 import com.stieneee.autohotspot.core.Refusal
+import com.stieneee.autohotspot.core.owingWirelessOffAfterPairing
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -41,6 +42,7 @@ class SetupCoordinatorTest {
     private val logs = mutableListOf<String>()
     private val guard = FakeGuard()
     private var cannotSwitchOff = 0
+    private var debtCleared = 0
 
     private fun TestScope.coordinator(): SetupCoordinator {
         switches.clock = { testScheduler.currentTime }
@@ -51,7 +53,7 @@ class SetupCoordinatorTest {
     private fun TestScope.build(setupAdb: SetupAdb, local: LocalAdb) =
         SetupCoordinator(
             switches, probe, setupAdb, local, store, { logs += it }, { NOW }, backgroundScope,
-            onCannotSwitchOff = { cannotSwitchOff++ }, guard = guard,
+            onCannotSwitchOff = { cannotSwitchOff++ }, guard = guard, onDebtCleared = { debtCleared++ },
         )
 
     private val primedNow get() = store.state.copy(primedBootCount = 4)
@@ -136,6 +138,82 @@ class SetupCoordinatorTest {
         assertTrue(switches.wireless)
     }
 
+    // --- Debt grace period (post-pairing set-up must run first) ---
+
+    private val graceMs = SetupCoordinator.DEBT_GRACE_MS
+
+    @Test fun standaloneSettleLeavesAYoungDebtAlone() = runTest {
+        store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = NOW - graceMs + 1)
+        switches.wireless = true
+        assertFalse(coordinator().settleWirelessDebt())
+        assertTrue(switches.wirelessWrites.isEmpty())
+        assertEquals(0, cannotSwitchOff)
+        assertTrue(store.state.wirelessOffOwed)
+    }
+
+    @Test fun standaloneSettleActsOnAnOldDebt() = runTest {
+        store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = NOW - graceMs)
+        switches.wireless = true
+        assertTrue(coordinator().settleWirelessDebt())
+        assertEquals(listOf(false), switches.wirelessWrites)
+        assertFalse(store.state.wirelessOffOwed)
+        assertNull(store.state.wirelessOffOwedSinceMs)
+    }
+
+    @Test fun standaloneSettleOfAnOldDebtThatCannotBeWrittenPrompts() = runTest {
+        store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = NOW - graceMs)
+        switches.wirelessOffWriteResult = false
+        coordinator().settleWirelessDebt()
+        assertEquals(1, cannotSwitchOff)
+    }
+
+    @Test fun firstPairingDoesNotPromptBeforeSetUpRan() = runTest {
+        switches.permission = false; switches.writesNeedPermission = true; switches.wireless = true
+        adb.grantSetsPermissionOn = switches
+        store.state = store.state.owingWirelessOffAfterPairing(NOW)
+        val c = coordinator()
+        assertFalse(c.settleWirelessDebt())
+        assertEquals(SetupOutcome.Ready, c.ensureReady(ownerPresent = true, afterPairing = true))
+        assertEquals(0, cannotSwitchOff)
+        assertEquals(listOf(false), switches.wirelessWrites)
+        assertFalse(switches.wireless)
+        assertFalse(store.state.wirelessOffOwed)
+    }
+
+    @Test fun debtClearedCancelsTheLeftOnNotification() = runTest {
+        store.state = store.state.copy(wirelessOffOwed = true, wirelessLeftOnNotified = true)
+        val c = coordinator()
+        assertEquals(0, debtCleared)
+        c.settleWirelessDebt()
+        assertEquals(1, debtCleared)
+    }
+
+    @Test fun debtNotClearedDoesNotCancelTheNotification() = runTest {
+        store.state = store.state.copy(wirelessOffOwed = true)
+        switches.wirelessOffWriteResult = false
+        coordinator().settleWirelessDebt()
+        assertEquals(0, debtCleared)
+    }
+
+    @Test fun newPairingResetsTheNotifiedFlag() = runTest {
+        store.state = store.state.copy(wirelessOffOwed = true, wirelessLeftOnNotified = true)
+        store.state = store.state.owingWirelessOffAfterPairing(NOW)
+        assertFalse(store.state.wirelessLeftOnNotified)
+        assertEquals(NOW, store.state.wirelessOffOwedSinceMs)
+        // ... so a failed switch-off after the new pairing's set-up tells the owner again.
+        switches.wireless = true; switches.wirelessOffWriteResult = false
+        coordinator().ensureReady(ownerPresent = true, afterPairing = true)
+        assertEquals(1, cannotSwitchOff)
+    }
+
+    @Test fun debtRecordedByAnAttemptCarriesItsTime() = runTest {
+        var sinceAtOnWrite: Long? = null
+        switches.beforeWirelessWrite = { on -> if (on) sinceAtOnWrite = store.state.wirelessOffOwedSinceMs }
+        coordinator().ensureReady(false)
+        assertEquals(NOW, sinceAtOnWrite)
+        assertNull(store.state.wirelessOffOwedSinceMs)
+    }
+
     // --- After pairing ---
 
     @Test fun afterPairingWhenAlreadyPrimedStillSwitchesWirelessOff() = runTest {
@@ -207,17 +285,50 @@ class SetupCoordinatorTest {
         assertTrue(switches.wirelessWrites.isEmpty())
     }
 
-    @Test fun primedButPairingLostAttemptsAndReportsNeedsPairing() = runTest {
+    @Test fun primedButPairingLostAttemptsWithOwnerPresentAndReportsNeedsPairing() = runTest {
         store.state = primedNow.copy(pairingLost = true)
         adb.tls = TlsResult.PairingRequired
+        assertEquals(SetupOutcome.NeedsPairing, coordinator().ensureReady(true))
+        assertEquals(1, adb.tlsCalls)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
+    @Test fun lostPairingUnattendedDoesNotTouchWirelessDebugging() = runTest {
+        store.state = primedNow.copy(pairingLost = true)
+        val c = coordinator()
+        assertEquals(SetupOutcome.NeedsPairing, c.ensureReady(false))
+        store.state = store.state.copy(primedBootCount = null)
+        assertEquals(SetupOutcome.NeedsPairing, c.ensureReady(false))
+        assertTrue(switches.wirelessWrites.isEmpty())
+        assertEquals(0, adb.tlsCalls)
+    }
+
+    @Test fun lostPairingUnattendedStillSettlesADebt() = runTest {
+        store.state = store.state.copy(pairingLost = true, wirelessOffOwed = true)
+        switches.wireless = true
         assertEquals(SetupOutcome.NeedsPairing, coordinator().ensureReady(false))
+        assertEquals(listOf(false), switches.wirelessWrites)
+        assertEquals(0, adb.tlsCalls)
+    }
+
+    @Test fun lostPairingUnattendedStillSwitchesOffALateDialogAnswer() = runTest {
+        store.state = store.state.copy(pairingLost = true, refusal = Refusal("home", 1, 0))
+        switches.wireless = true
+        assertEquals(SetupOutcome.NeedsPairing, coordinator().ensureReady(false))
+        assertEquals(listOf(false), switches.wirelessWrites)
+        assertEquals(0, adb.tlsCalls)
+    }
+
+    @Test fun lostPairingWithOwnerPresentStillAttempts() = runTest {
+        store.state = primedNow.copy(pairingLost = true)
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(true))
         assertEquals(1, adb.tlsCalls)
         assertEquals(listOf(true, false), switches.wirelessWrites)
     }
 
     @Test fun successfulSetupClearsPairingLost() = runTest {
         store.state = primedNow.copy(pairingLost = true)
-        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(true))
         assertFalse(store.state.pairingLost)
         assertEquals(0, store.state.portMisses)
     }

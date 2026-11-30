@@ -14,6 +14,8 @@ data class PrivilegeState(
     val lastSeenBootCount: Int? = null,
     /** The app switched Wireless debugging on (or promised to after pairing) and owes the off. */
     val wirelessOffOwed: Boolean = false,
+    /** When the debt was recorded; null on a record from before this field existed. */
+    val wirelessOffOwedSinceMs: Long? = null,
     /** The owner has been told the app could not switch Wireless debugging off for this debt. */
     val wirelessLeftOnNotified: Boolean = false,
     /** A session found the key unauthorised; set-up must re-prove pairing before Ready. */
@@ -26,3 +28,10 @@ data class PrivilegeState(
     /** The last set-up line written to the activity log, so repeats are not logged again. */
     val lastLoggedSetupOutcome: String? = null,
 )
+
+/**
+ * The debt recorded at pairing success: the owner's Wireless debugging is on for pairing and the
+ * app has promised to switch it off. A new debt also starts a new "already told the owner" flag.
+ */
+fun PrivilegeState.owingWirelessOffAfterPairing(nowMs: Long): PrivilegeState =
+    copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = nowMs, wirelessLeftOnNotified = false)
