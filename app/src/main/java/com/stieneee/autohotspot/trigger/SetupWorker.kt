@@ -35,9 +35,10 @@ object SetupWork {
     }
 
     /** The recovery-guard run: only the two switch-offs, never a switch-on. */
-    suspend fun recoverOnly(recover: suspend () -> Boolean, settleWireless: suspend () -> Boolean) {
+    suspend fun recoverOnly(recover: suspend () -> Boolean, settleWireless: suspend (ignoreGrace: Boolean) -> Boolean) {
         recover()
-        settleWireless()
+        // This run is the guard's one shot; a clock step must not make it skip the debt.
+        settleWireless(true)
     }
 }
 
@@ -57,7 +58,9 @@ class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 // This run IS the guard's work: no guard of its own, or disarming would cancel it.
                 SetupWork.recoverOnly(
                     recover = { PrivilegedSession.create(ctx, RecoveryGuard.None).recoverIfInterrupted() },
-                    settleWireless = { SetupCoordinator.create(ctx, RecoveryGuard.None).settleWirelessDebt() },
+                    settleWireless = { ignoreGrace ->
+                        SetupCoordinator.create(ctx, RecoveryGuard.None).settleWirelessDebt(ignoreGrace)
+                    },
                 )
                 return Result.success()
             }

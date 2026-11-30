@@ -46,7 +46,14 @@ class SetupWorkTest {
 
     @Test fun recoveryOnlyRunSwitchesOffAndDoesNothingElse() = runTest {
         val calls = mutableListOf<String>()
-        SetupWork.recoverOnly({ calls += "recover"; true }, { calls += "settle"; true })
+        SetupWork.recoverOnly({ calls += "recover"; true }, { ignoreGrace -> calls += "settle:$ignoreGrace"; true })
+        assertEquals(listOf("recover", "settle:true"), calls)
+    }
+
+    @Test fun normalRunHonoursTheGracePeriod() = runTest {
+        // The normal run's settle takes no flag: it is the default, grace-honouring settle.
+        val calls = mutableListOf<String>()
+        SetupWork.run({ calls += "recover"; false }, { calls += "settle"; false }, { SetupOutcome.Ready }, { false }, { })
         assertEquals(listOf("recover", "settle"), calls)
     }
 }

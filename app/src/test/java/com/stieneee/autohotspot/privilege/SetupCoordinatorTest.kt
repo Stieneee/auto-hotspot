@@ -100,7 +100,8 @@ class SetupCoordinatorTest {
         store.state = store.state.copy(wirelessOffOwed = true, refusal = Refusal("home", 3, NOW))
         assertEquals(SetupOutcome.WaitingForKnownWifi, c.ensureReady(false))
         assertFalse(store.state.wirelessOffOwed)
-        assertEquals(listOf(false, false, false), switches.wirelessWrites)
+        // Wireless debugging was already off on each path, so each debt cleared without a write.
+        assertTrue(switches.wirelessWrites.isEmpty())
         assertEquals(0, adb.tlsCalls)
     }
 
@@ -160,6 +161,38 @@ class SetupCoordinatorTest {
         assertNull(store.state.wirelessOffOwedSinceMs)
     }
 
+    @Test fun guardRunSettlesAYoungDebt() = runTest {
+        store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = NOW - graceMs + 1)
+        switches.wireless = true
+        assertTrue(coordinator().settleWirelessDebt(ignoreGrace = true))
+        assertEquals(listOf(false), switches.wirelessWrites)
+        assertFalse(store.state.wirelessOffOwed)
+    }
+
+    @Test fun debtWithWirelessAlreadyOffClearsWithoutAWrite() = runTest {
+        switches.permission = false; switches.writesNeedPermission = true; switches.wireless = false
+        store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = NOW - graceMs)
+        guard.armed = true
+        assertTrue(coordinator().settleWirelessDebt())
+        assertTrue(switches.wirelessWrites.isEmpty())
+        assertEquals(0, cannotSwitchOff)
+        assertFalse(store.state.wirelessOffOwed)
+        assertNull(store.state.wirelessOffOwedSinceMs)
+        assertFalse(store.state.wirelessLeftOnNotified)
+        assertFalse(guard.armed)
+        assertEquals(1, debtCleared)
+    }
+
+    @Test fun legacyDebtWithoutTimestampStaysOld() = runTest {
+        store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = null)
+        var sinceAtOnWrite: Long? = -1
+        switches.beforeWirelessWrite = { on -> if (on) sinceAtOnWrite = store.state.wirelessOffOwedSinceMs }
+        switches.wirelessOffWriteResult = false // keep the debt after the attempt
+        coordinator().ensureReady(false)
+        assertNull("re-recording must not give a legacy debt a fresh time", sinceAtOnWrite)
+        assertNull(store.state.wirelessOffOwedSinceMs)
+    }
+
     @Test fun clockMovedBackwardsDoesNotExtendTheGracePeriod() = runTest {
         store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = NOW + 10 * 60_000)
         switches.wireless = true
@@ -170,7 +203,7 @@ class SetupCoordinatorTest {
 
     @Test fun standaloneSettleOfAnOldDebtThatCannotBeWrittenPrompts() = runTest {
         store.state = store.state.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = NOW - graceMs)
-        switches.wirelessOffWriteResult = false
+        switches.wireless = true; switches.wirelessOffWriteResult = false
         coordinator().settleWirelessDebt()
         assertEquals(1, cannotSwitchOff)
     }
@@ -198,7 +231,7 @@ class SetupCoordinatorTest {
 
     @Test fun debtNotClearedDoesNotCancelTheNotification() = runTest {
         store.state = store.state.copy(wirelessOffOwed = true)
-        switches.wirelessOffWriteResult = false
+        switches.wireless = true; switches.wirelessOffWriteResult = false
         coordinator().settleWirelessDebt()
         assertEquals(0, debtCleared)
     }
@@ -243,14 +276,14 @@ class SetupCoordinatorTest {
 
     @Test fun aNewDebtAfterTheOldOneClearedNotifiesAgain() = runTest {
         store.state = store.state.copy(wirelessOffOwed = true)
-        switches.wirelessOffWriteResult = false
+        switches.wireless = true; switches.wirelessOffWriteResult = false
         val c = coordinator()
         c.settleWirelessDebt()
         switches.wirelessOffWriteResult = true
         c.settleWirelessDebt()
         assertFalse(store.state.wirelessLeftOnNotified)
         store.state = store.state.copy(wirelessOffOwed = true)
-        switches.wirelessOffWriteResult = false
+        switches.wireless = true; switches.wirelessOffWriteResult = false
         c.settleWirelessDebt()
         assertEquals(2, cannotSwitchOff)
     }

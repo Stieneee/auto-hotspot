@@ -56,23 +56,39 @@ class SetupCoordinator(
      * Standalone settle (start-up, the recovery guard's run, the background check): switches
      * Wireless debugging off if a persisted record says the app owes it, e.g. after a crash
      * mid-set-up or a pairing whose set-up never ran. A debt younger than [DEBT_GRACE_MS] is left
-     * alone, because the post-pairing set-up that will settle it may not have run yet. Returns
-     * true when an off-write was attempted. A refused write keeps the record and tells the owner
-     * (once per debt).
+     * alone, because the post-pairing set-up that will settle it may not have run yet.
+     * [ignoreGrace] is for the recovery guard's one-shot run only: it fires after the grace period
+     * in normal timing, and must not be dropped if a clock step makes the debt look young. Returns
+     * true when the debt was acted on. A refused write keeps the record and tells the owner (once
+     * per debt).
      */
-    suspend fun settleWirelessDebt(): Boolean = PrivilegeLock.mutex.withLock {
+    suspend fun settleWirelessDebt(ignoreGrace: Boolean = false): Boolean = PrivilegeLock.mutex.withLock {
         val state = store.current()
         if (!state.wirelessOffOwed) return@withLock false
         val since = state.wirelessOffOwedSinceMs
         // A negative age (the clock moved backwards) counts as expired, never as young forever.
-        if (since != null && now() - since in 0 until DEBT_GRACE_MS) return@withLock false
+        if (!ignoreGrace && since != null && now() - since in 0 until DEBT_GRACE_MS) return@withLock false
         settleLocked()
     }
 
     private suspend fun settleLocked(): Boolean {
         if (!store.current().wirelessOffOwed) return false
-        switchWirelessOff()
+        // Already off (this read needs no permission): the debt is paid, and a write that would be
+        // refused without the permission must not be retried on every check.
+        if (!runCatching { switches.wirelessDebuggingOn() }.getOrDefault(true)) {
+            clearDebt()
+        } else {
+            switchWirelessOff()
+        }
         return true
+    }
+
+    private suspend fun clearDebt() {
+        store.update {
+            it.copy(wirelessOffOwed = false, wirelessOffOwedSinceMs = null, wirelessLeftOnNotified = false)
+        }
+        runCatching { guard.disarm() }
+        runCatching { onDebtCleared() }
     }
 
     /** The off-write for an owed switch-off; clears the record only when the write succeeded. */
@@ -80,11 +96,7 @@ class SetupCoordinator(
         val off = runCatching { switches.setWirelessDebugging(false) }.getOrDefault(false)
         if (!store.current().wirelessOffOwed) return
         if (off) {
-            store.update {
-                it.copy(wirelessOffOwed = false, wirelessOffOwedSinceMs = null, wirelessLeftOnNotified = false)
-            }
-            runCatching { guard.disarm() }
-            runCatching { onDebtCleared() }
+            clearDebt()
         } else if (!store.current().wirelessLeftOnNotified) {
             runCatching { onCannotSwitchOff() }
             store.update { it.copy(wirelessLeftOnNotified = true) }
@@ -94,9 +106,10 @@ class SetupCoordinator(
     /** Records the debt before Wireless debugging is (or stays) on for the app's sake. */
     private suspend fun oweWirelessOff() {
         val at = now()
-        // An existing debt keeps its time; a new one starts now.
+        // An existing debt keeps its time (none, for a legacy record, which therefore stays old);
+        // a new one starts now.
         store.update {
-            it.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = if (it.wirelessOffOwed) it.wirelessOffOwedSinceMs ?: at else at)
+            it.copy(wirelessOffOwed = true, wirelessOffOwedSinceMs = if (it.wirelessOffOwed) it.wirelessOffOwedSinceMs else at)
         }
         runCatching { guard.arm() }
     }
