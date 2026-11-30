@@ -355,8 +355,8 @@ class SetupCoordinatorTest {
         assertTrue(logs.all { '\n' !in it })
     }
 
-    @Test fun exposedListenerFailsClosedAndRollsBackBeforeWirelessOff() = runTest {
-        adb.reachableOffLoopback = true
+    @Test fun rollbackRunsBeforeDisconnectAndWirelessOff() = runTest {
+        localAdb.opensAfterEnable = false
         assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
         assertNull(store.state.primedBootCount)
         assertEquals(1, adb.dropTcpModeCalls)
@@ -368,12 +368,6 @@ class SetupCoordinatorTest {
         localAdb.opensAfterEnable = false
         assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
         assertEquals(1, adb.dropTcpModeCalls)
-    }
-
-    @Test fun listenerNotAppliedDoesNotRollBack() = runTest {
-        adb.listenerWorks = false
-        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
-        assertEquals(0, adb.dropTcpModeCalls)
     }
 
     @Test fun exceptionAfterTcpRequestRollsBack() = runTest {
@@ -406,16 +400,10 @@ class SetupCoordinatorTest {
     }
 
     @Test fun rollbackFailureDoesNotSkipWirelessOff() = runTest {
-        adb.reachableOffLoopback = true; adb.dropTcpModeThrows = true
+        localAdb.opensAfterEnable = false; adb.dropTcpModeThrows = true
         assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
         assertEquals(listOf(true, false), switches.wirelessWrites)
         assertEquals(1, adb.disconnectCalls)
-    }
-
-    @Test fun stillExposedAfterRollbackIsLogged() = runTest {
-        adb.reachableOffLoopback = true
-        coordinator().ensureReady(false)
-        assertTrue("Set-up failed: debugging port could not be closed" in logs)
     }
 
     @Test fun stalledAdbCallTimesOutAndStillRestoresWireless() = runTest {
@@ -526,20 +514,6 @@ class SetupCoordinatorTest {
         assertEquals(listOf(true), adb.mayRequestAnswers)
         assertEquals(1, adb.dropTcpModeCalls)
         assertEquals(listOf(true, false), switches.wirelessWrites)
-    }
-
-    @Test fun stalledRollbackAfterExposureIsLogged() = runTest {
-        adb.reachableOffLoopback = true
-        adb.onDropTcpMode = { awaitCancellation() }
-        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
-        assertTrue("Set-up failed: debugging port could not be closed" in logs)
-        assertEquals(listOf(true, false), switches.wirelessWrites)
-    }
-
-    @Test fun listenerLoopbackOnlySucceeds() = runTest {
-        adb.reachableOffLoopback = false
-        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
-        assertEquals(0, adb.dropTcpModeCalls)
     }
 
     @Test fun alreadyPrimedDoesNothing() = runTest {

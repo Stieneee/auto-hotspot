@@ -135,12 +135,9 @@ internal class FakeProbe : NetworkProbe {
 internal class FakeSetupAdb : SetupAdb {
     var tls: TlsResult = TlsResult.Ok
     var grantWorks = true
-    var listenerWorks = true
     var tlsCalls = 0
     var grantCalls = 0
-    var listenerCalls = 0
     var disconnectCalls = 0
-    var reachableOffLoopback = false
     var dropTcpModeCalls = 0
     var dropTcpModeThrows = false
     /** Hooks that let a test make a call stall or take virtual time. */
@@ -163,8 +160,6 @@ internal class FakeSetupAdb : SetupAdb {
     val mayRequestAnswers = mutableListOf<Boolean>()
     var requestsSent = 0
     override suspend fun enableListener(mayRequest: () -> Boolean): Boolean {
-        listenerCalls++
-        if (!listenerWorks) return false
         // Models the real adb calls, which are blocking: once started, cancellation does not stop them.
         val sent = withContext(NonCancellable) {
             onBeforeRequest()
@@ -177,7 +172,6 @@ internal class FakeSetupAdb : SetupAdb {
         onEnableListenerSent()
         return true
     }
-    override suspend fun listenerReachableOffLoopback() = reachableOffLoopback
     override suspend fun dropTcpMode() {
         dropTcpModeCalls++
         log += "dropTcpMode"

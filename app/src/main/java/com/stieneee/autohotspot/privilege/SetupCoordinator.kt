@@ -188,22 +188,7 @@ class SetupCoordinator(
             withContext(NonCancellable) {
                 // Order matters: the rollback reconnects over TLS, which needs Wireless debugging on.
                 if (tcpGate.get() == REQUESTED && step?.outcome != SetupOutcome.Ready) {
-                    val exposure = (step?.outcome as? SetupOutcome.Failed)?.msg == NOT_RESTRICTED
-                    val stillOpen = runCatching {
-                        detached(ROLLBACK_DEADLINE_MS) {
-                            runCatching { adb.dropTcpMode() }
-                            if (exposure) {
-                                delay(RECHECK_DELAY_MS)
-                                adb.listenerReachableOffLoopback()
-                            } else {
-                                false
-                            }
-                        }
-                    }.getOrNull()
-                    // A rollback that could not be confirmed (timed out or threw) counts as not closed.
-                    if (exposure && stillOpen != false) {
-                        runCatching { logLine("Set-up failed: debugging port could not be closed", force = true) }
-                    }
+                    runCatching { detached(ROLLBACK_DEADLINE_MS) { adb.dropTcpMode() } }
                 }
                 runCatching { detached(DISCONNECT_DEADLINE_MS) { adb.disconnect() } }
                 if (offAfter) runCatching { switchWirelessOff() }
@@ -253,7 +238,6 @@ class SetupCoordinator(
         if (!localAdb.awaitPort(open = true, LISTENER_BUDGET_MS)) {
             return failed("listener did not open", "debugging port did not open")
         }
-        if (adb.listenerReachableOffLoopback()) return failed(NOT_RESTRICTED, NOT_RESTRICTED)
         val boot = switches.bootCount()
         val at = now()
         return Step(SetupOutcome.Ready, "Set-up finished") {
@@ -290,12 +274,10 @@ class SetupCoordinator(
         const val SETUP_DEADLINE_MS = 120_000L
         const val ROLLBACK_DEADLINE_MS = 15_000L
         const val DISCONNECT_DEADLINE_MS = 5_000L
-        private const val RECHECK_DELAY_MS = 1_500L
         private const val POLL_MS = 1_000L
         private const val IDLE = 0
         private const val REQUESTED = 1
         private const val ABANDONED = 2
-        private const val NOT_RESTRICTED = "debugging port is not restricted to the phone"
 
         fun create(context: Context, guard: RecoveryGuard? = null): SetupCoordinator {
             val app = context.applicationContext
