@@ -197,6 +197,25 @@ class PrivilegedSessionTest {
         assertEquals(listOf(false, true, false), switches.usbWrites)
     }
 
+    @Test fun recoveryCancelledWhileWaitingForThePortRethrowsAndKeepsARetryableRecord() = runTest {
+        store.state = primed.copy(sessionInProgress = true)
+        adb.open = true
+        val hang = object : LocalAdb by adb {
+            override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean = awaitCancellation()
+        }
+        val stuck = PrivilegedSession(switches, hang, store, FakeHotspot(), backgroundScope, guard) { NOW }
+        var thrown: Throwable? = null
+        val job = launch {
+            try { stuck.recoverIfInterrupted() } catch (t: Throwable) { thrown = t; throw t }
+        }
+        runCurrent()
+        job.cancelAndJoin()
+        assertTrue(thrown is kotlinx.coroutines.CancellationException)
+        assertTrue("record kept for a retry", store.state.sessionInProgress)
+        assertTrue(session().recoverIfInterrupted())
+        assertFalse(store.state.sessionInProgress)
+    }
+
     @Test fun staleRecordWithPortOpenIsTreatedAsOwnedAndSwitchedOff() = runTest {
         store.state = primed.copy(sessionInProgress = true)
         adb.open = true

@@ -174,7 +174,13 @@ class PrivilegedSession(
         val off = switches.setUsbDebugging(false)
         // As in clean-up: a session queued behind recovery must not mistake the still-closing
         // adbd for the owner's own debugging.
-        runCatching { adb.awaitPort(open = false, PORT_DOWN_BUDGET_MS) }
+        // A cancelled wait must end recovery here, leaving the record for a later retry.
+        try {
+            adb.awaitPort(open = false, PORT_DOWN_BUDGET_MS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
         if (off) store.update { it.copy(sessionInProgress = false) }
         true
     }
