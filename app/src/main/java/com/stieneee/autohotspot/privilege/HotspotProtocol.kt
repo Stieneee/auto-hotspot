@@ -16,10 +16,12 @@ internal class HotspotProtocol(
 ) : Hotspot {
 
     companion object {
-        const val STATUS_TIMEOUT_MS = 6_000L
+        const val STATUS_TIMEOUT_MS = 5_000L
+        const val STATUS_RETRY_TIMEOUT_MS = 3_000L
+        const val VERIFY_STATUS_TIMEOUT_MS = 2_000L
         const val START_TIMEOUT_MS = 10_000L
         const val STOP_TIMEOUT_MS = 6_000L
-        const val VERIFY_POLLS = 4
+        const val VERIFY_POLLS = 3
         const val VERIFY_INTERVAL_MS = 1_000L
         const val RETRY_PAUSE_MS = 1_000L
 
@@ -78,17 +80,27 @@ internal class HotspotProtocol(
         }
     }
 
-    override suspend fun status(): HotspotState = when (exchange("STATUS", STATUS_TIMEOUT_MS)) {
-        "ON" -> HotspotState.ON
-        "OFF" -> HotspotState.OFF
-        else -> HotspotState.UNKNOWN
+    override suspend fun status(): HotspotState {
+        // One retry when there was no reply at all; a reply that is not ON/OFF is final.
+        val reply = exchange("STATUS", STATUS_TIMEOUT_MS) ?: exchange("STATUS", STATUS_RETRY_TIMEOUT_MS)
+        return when (reply) {
+            "ON" -> HotspotState.ON
+            "OFF" -> HotspotState.OFF
+            else -> HotspotState.UNKNOWN
+        }
     }
 
-    /** Polls STATUS up to [VERIFY_POLLS] times; true as soon as it reports [wanted]. */
+    /**
+     * Polls STATUS up to [VERIFY_POLLS] times; true as soon as it reports [wanted].
+     * Deliberate limit: for a start this cannot tell "our start completed" from "the hotspot was
+     * already on". The caller only reaches on() when status() was not ON, so that only happens
+     * when status was UNKNOWN; we still return Ok, because an unowned hotspot that is never
+     * switched off is the worse outcome.
+     */
     private suspend fun becomes(wanted: String): Boolean {
         repeat(VERIFY_POLLS) { i ->
             if (i > 0) pause(VERIFY_INTERVAL_MS)
-            if (exchange("STATUS", STATUS_TIMEOUT_MS) == wanted) return true
+            if (exchange("STATUS", VERIFY_STATUS_TIMEOUT_MS) == wanted) return true
         }
         return false
     }

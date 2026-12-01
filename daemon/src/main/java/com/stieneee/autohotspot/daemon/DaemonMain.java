@@ -41,6 +41,10 @@ public final class DaemonMain {
             expectedToken = args[0].trim();
         }
 
+        // Build the slow system context before binding: the launcher waits for the socket to
+        // answer, so a slow build is absorbed there, not inside the first request's timeout.
+        systemContext();
+
         // Bind to 127.0.0.1 ONLY (never 0.0.0.0) so the daemon is unreachable off-device.
         // Loopback is independent of Wi-Fi, so this works with Wi-Fi off.
         ServerSocket server = new ServerSocket();
@@ -217,6 +221,8 @@ public final class DaemonMain {
     // leaves this null ("not tried"), so the next request tries again instead of
     // answering ERR_UNSUPPORTED for the whole life of the process.
     private static Object systemContext;
+    // Kept once systemMain() has succeeded, so a retry does not call systemMain() again.
+    private static Object activityThread;
 
     private static synchronized Object systemContext() {
         if (systemContext != null) {
@@ -228,8 +234,11 @@ public final class DaemonMain {
             if (mainLooper == null) {
                 looperCls.getMethod("prepareMainLooper").invoke(null);
             }
-            Class<?> atCls = Class.forName("android.app.ActivityThread");
-            Object at = atCls.getMethod("systemMain").invoke(null);
+            if (activityThread == null) {
+                Class<?> atCls = Class.forName("android.app.ActivityThread");
+                activityThread = atCls.getMethod("systemMain").invoke(null);
+            }
+            Object at = activityThread;
             Object ctx = at.getClass().getMethod("getSystemContext").invoke(at);
             applyShellIdentity(ctx);
             systemContext = ctx;
