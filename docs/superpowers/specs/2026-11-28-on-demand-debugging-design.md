@@ -373,3 +373,85 @@ fails closed" entry under "Changes made during implementation": set-up no
 longer sets or reads back a listen property and no longer checks for
 exposure, because the port is expected to be reachable. The one-way request
 gate, the loopback port check and the rollback on failure remain.
+
+## Changes after the final review
+
+A whole-branch review ran once every task was built. These came out of it
+and out of the first day of real use; they refine the sections above.
+
+- **Wireless debugging has a crash record too.** Before the app switches
+  Wireless debugging on, and when a pairing succeeds, it records that it
+  owes a switch-off. Every later run honours the record, including after
+  process death. A record younger than 90 seconds is left to the set-up that
+  is about to run; the recovery job ignores that grace period. If the app
+  cannot switch it off (no permission yet), the owner is told once, and the
+  notice is withdrawn when the debt clears.
+- **Recovery has a deadline.** A background job is scheduled two minutes
+  out before either debugging switch is turned on, and cancelled after
+  clean-up, so a killed process does not leave debugging on until the next
+  periodic check. It is best-effort: Android may defer it on an idle phone,
+  and a force-stop cancels it.
+- **A trigger waits at most 8 seconds for the lock**, then reports that the
+  app was busy, instead of waiting behind a long set-up inside a broadcast
+  window.
+- **Trigger events are handled one at a time**, so two triggers close
+  together cannot overwrite each other's record of who owns the hotspot.
+- **A lost pairing is shown as such.** A session that finds its key
+  rejected records it; the status card then asks for pairing instead of
+  saying Ready, and unattended checks stop switching Wireless debugging on
+  for a key that only a new pairing can replace.
+- **A failing set-up backs off** (next check, two hours, a day) and logs an
+  outcome only when it changes.
+- **A missed debugging port un-primes only on the second miss in a row.**
+- **The helper is warmed up before it accepts requests**, and the app
+  verifies a switch it got no reply for by asking for the hotspot's state
+  before calling it a failure. The first switch after an overnight idle had
+  been reported as failed although the hotspot came on, which left it on
+  with nothing to switch it off.
+- **The log names the cause of a failed switch in fixed words**; the
+  helper's own text is no longer written to it.
+
+## Verification results
+
+Pixel 7a, Android 17. Automated: 244 unit tests pass at `7154d48`.
+
+| # | Check | Result |
+|---|---|---|
+| 0 | Loopback-only listener | **Not possible** on Android 17; plain TCP mode chosen by the owner (see above) |
+| 1 | Pairing, then set-up with no shell involvement | **Pass.** Set-up finished one second after pairing; the app granted itself the permission and switched Wireless debugging off |
+| 2 | Session from the Bluetooth trigger, phone locked, no Wi-Fi | **Pass** in a day of real use: three switch-ons in 2.0–2.9 s, three switch-offs in 1.7–2.6 s |
+| 3 | USB debugging off before and after a session | **Pass.** It was off for the whole day between sessions; nothing was left in progress or owed. The "switched on by hand beforehand, still on afterwards" half has not been run |
+| 4 | App killed mid-session | **Not run** |
+| 5 | Reboot on home Wi-Fi | **Pass, with one gap.** Set-up finished four seconds after the first unlock and exactly one restart was logged. Wireless debugging was on by the owner's hand when the result was read, so the unattended on-and-off cycle is not yet shown |
+| 6 | Reboot away from known Wi-Fi | **Not run** |
+| 7 | Real drive: on at connect, off after the delay | **Pass**, five switches out of six. The sixth is the overnight-idle case below |
+| – | Helper `EXIT` | **Pass.** With the token it replies and exits; without it, it refuses and keeps running |
+| – | First switch after an overnight idle | **Failed once** on the build before `2860d20`; fixed in `2860d20` and `7154d48`. Not yet re-observed after a real overnight idle |
+| – | Late "Allow" on Android's network dialog | **Not run** |
+| – | Two triggers within a few seconds | **Not run** on the phone (covered by unit tests); the second trigger type does not fire at all, see Known issues |
+
+Also observed on the phone: the paired key is accepted on the plain TCP
+port with no dialog; the warmed-up helper answers its first request 1.3
+seconds after launch.
+
+## Known issues
+
+- **The wireless-charger trigger does not fire.** Android has not delivered
+  the charger-connected broadcast to manifest-registered receivers since
+  Android 8, so the receiver is never called. This predates this change.
+- **The off-timer can run several minutes late** on an idle phone (a
+  three-minute delay fired after seven and eight minutes), because Android
+  defers background work. The hotspot stays on that much longer.
+- **A hotspot the app cannot identify may be treated as its own.** If the
+  helper cannot report the hotspot's state at all and a start is confirmed
+  only by seeing the hotspot on afterwards, the app takes ownership and
+  will switch it off after the car disconnects, even if the owner had
+  switched it on by hand.
+- **Android 17 shows a "16 KB page size" compatibility dialog** for the
+  debuggable build, because some bundled native libraries are not aligned
+  for it. It does not affect behaviour on this phone.
+- **Deferred from review**, none of which can leave debugging on: no
+  back-off for a failing set-up while Wireless debugging is already on;
+  set-up holds the lock through its sixty-second dialog wait; the key
+  keep-fresh session launches the helper rather than only connecting; a
+  helper whose warm-up hangs cannot be stopped over its socket.

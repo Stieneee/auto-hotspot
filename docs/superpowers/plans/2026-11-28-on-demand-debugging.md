@@ -1,5 +1,7 @@
 # On-Demand Debugging Implementation Plan
 
+> **Status (2026-11-30): executed.** Tasks 1–7 are done and Task 8 is partly done. Several instructions below were overruled during execution — notably the loopback-only listener (denied by Android 17), the fail-closed exposure check that followed from it, "the helper is unchanged", `ownedByApp = false` on a failed session, and the order of steps in set-up. The design doc is the accurate record: see its sections "Changes made during implementation", "Verification 0 result", "Owner decision on the listener", "Changes after the final review" and "Verification results". Read this plan as history, not as a description of the code.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace the long-lived shell helper with short privileged sessions that switch USB debugging on for the seconds of a hotspot switch and off again, and make the app set itself up again after a reboot.

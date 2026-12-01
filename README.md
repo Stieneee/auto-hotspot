@@ -24,7 +24,7 @@ Crucially, it toggles the hotspot **you already configured in Settings** — sam
 - **Phone:** Google Pixel 7a, Android 17
 - **Car:** Tesla
 - **Result:** Get in → hotspot on → Tesla online. Get out → hotspot off. Verified end-to-end on real hardware.
-- **Note:** The on-demand USB debugging model described below has not yet been through a full on-device verification pass; the results will be recorded here once it has.
+- **On-demand debugging model (below):** pairing, set-up, a reboot at home and a day of real drives have been verified on this phone — hotspot on in 2–3 seconds at car connect, off after the delay, USB debugging off in between. Still to be run: a reboot away from home, and killing the app mid-switch. Full results are in [the design doc](docs/superpowers/specs/2026-11-28-on-demand-debugging-design.md#verification-results).
 
 Other phones/Android versions *should* work but haven't been tested — see [Contributing](#contributing).
 
@@ -48,6 +48,12 @@ Toggling the hotspot needs a privilege normal apps aren't allowed to have. On a 
 **About the debugging port.** Android does not let the app restrict the debugging port to the phone itself. So while USB or Wireless debugging is on — for a few seconds at each hotspot switch, and whenever you switch debugging on yourself — adb listens on port 5555 on the phone's networks. It only accepts keys you have authorised on the phone. Other apps on the phone can reach that port during a switch too, and the same key check applies to them. Avoid leaving debugging on while you are connected to networks you do not control.
 
 If the phone reboots while you are away from home, the app can't set itself up (in the background it only tries on a known home Wi-Fi; opening the app tries on whatever Wi-Fi the phone is on, and may raise Android's "Allow wireless debugging on this network?" dialog there). Until the phone is back on home Wi-Fi, a trigger shows a notification with a manual hotspot switch instead. Once you are home, the app sets itself up again on its own — no re-pairing, unless the phone stayed away from known Wi-Fi for several days (up to about a week).
+
+## Known issues
+
+- **The wireless-charger trigger does not work yet.** Android no longer delivers charger events to an app that is not running, so only the Bluetooth trigger fires. Use the car's Bluetooth for now.
+- **The off-delay can run a few minutes long** on an idle phone, because Android defers background timers.
+- **Android 17 shows a "16 KB page size" compatibility dialog** for debug builds. It is harmless; tap "Don't Show Again".
 
 ## Setup
 
