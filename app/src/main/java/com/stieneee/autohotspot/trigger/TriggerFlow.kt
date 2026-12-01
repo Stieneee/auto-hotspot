@@ -7,6 +7,7 @@ import com.stieneee.autohotspot.core.HotspotState
 import com.stieneee.autohotspot.core.SoftApConfig
 import com.stieneee.autohotspot.core.StateMachine
 import com.stieneee.autohotspot.core.TriggerEvent
+import com.stieneee.autohotspot.privilege.HotspotProtocol
 import com.stieneee.autohotspot.privilege.HotspotResult
 import com.stieneee.autohotspot.privilege.HotspotSessions
 import com.stieneee.autohotspot.privilege.PrivilegedSession
@@ -145,13 +146,25 @@ internal fun sessionFailureText(r: SessionResult<*>): String = when (r) {
         PrivilegedSession.PORT_DID_NOT_OPEN -> "debugging port did not open"
         else -> "unexpected error"
     }
-    is SessionResult.Done -> ""
+    is SessionResult.Done -> helperFailureReason(r.value)
 }
+
+private val helperReasons = setOf(
+    HotspotProtocol.REASON_NO_REPLY,
+    HotspotProtocol.REASON_START_TIMEOUT,
+    HotspotProtocol.REASON_UNSUPPORTED,
+    HotspotProtocol.REASON_HELPER_ERROR,
+)
+
+/** One of the fixed reasons; raw helper or library text never gets through. */
+private fun helperFailureReason(value: Any?): String =
+    if (value is HotspotResult.Error && value.msg in helperReasons) value.msg
+    else HotspotProtocol.REASON_HELPER_ERROR
 
 internal fun onFailedLine(r: SessionResult<*>, took: String): String =
     "Hotspot on failed — ${sessionFailureText(r)} ($took)"
 
 /** [r] is the failed session, or null when the session ran but the helper's off did not succeed. */
 internal fun offFailedLine(r: SessionResult<*>?, took: String): String =
-    if (r == null || r is SessionResult.Done) "Hotspot off failed ($took), retry scheduled"
+    if (r == null) "Hotspot off failed ($took), retry scheduled"
     else "Hotspot off failed — ${sessionFailureText(r)} ($took), retry scheduled"

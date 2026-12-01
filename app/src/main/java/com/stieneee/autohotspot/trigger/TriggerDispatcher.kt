@@ -44,10 +44,8 @@ class TriggerDispatcher(
                     "Hotspot already on, left alone ($took)")
                 HotspotResult.Ok -> ActivityLog.log(context, ActivityEventType.HOTSPOT,
                     "Hotspot turned on ($took)")
-                is HotspotResult.Error -> ActivityLog.log(context, ActivityEventType.HOTSPOT,
-                    "Hotspot on error: ${r.msg} ($took)")
-                HotspotResult.Unavailable -> ActivityLog.log(context, ActivityEventType.HOTSPOT,
-                    "Hotspot on failed — helper unavailable ($took)")
+                is HotspotResult.Error, HotspotResult.Unavailable ->
+                    ActivityLog.log(context, ActivityEventType.HOTSPOT, onFailedLine(session, took))
             }
             else -> {
                 ActivityLog.log(context, ActivityEventType.HOTSPOT, onFailedLine(session, took))

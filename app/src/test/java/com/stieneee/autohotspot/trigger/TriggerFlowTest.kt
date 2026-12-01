@@ -2,6 +2,7 @@ package com.stieneee.autohotspot.trigger
 
 import com.stieneee.autohotspot.core.*
 import com.stieneee.autohotspot.privilege.Hotspot
+import com.stieneee.autohotspot.privilege.HotspotProtocol
 import com.stieneee.autohotspot.privilege.HotspotResult
 import com.stieneee.autohotspot.privilege.HotspotSessions
 import com.stieneee.autohotspot.privilege.PrivilegedSession
@@ -133,5 +134,41 @@ class TriggerFlowTest {
         hotspot.status = HotspotState.ON
         val out = TriggerFlow.onEvent(AutoHotspotState(emptySet(), true), bt(true), 5, cfg, sessions)
         assertEquals(listOf("status"), hotspot.calls); assertTrue(out.state.ownedByApp)
+    }
+
+    private val reasons = listOf(
+        HotspotProtocol.REASON_NO_REPLY, HotspotProtocol.REASON_START_TIMEOUT,
+        HotspotProtocol.REASON_UNSUPPORTED, HotspotProtocol.REASON_HELPER_ERROR,
+    )
+
+    @Test fun onFailureNamesEachReason() {
+        for (reason in reasons) {
+            assertEquals("Hotspot on failed — $reason (2.0 s)",
+                onFailedLine(SessionResult.Done(HotspotResult.Error(reason)), "2.0 s"))
+        }
+        assertEquals("Hotspot on failed — helper did not answer (2.0 s)",
+            onFailedLine(SessionResult.Done(HotspotResult.Error("helper did not answer")), "2.0 s"))
+    }
+
+    @Test fun offFailureNamesEachReason() {
+        for (reason in reasons) {
+            assertEquals("Hotspot off failed — $reason (2.0 s), retry scheduled",
+                offFailedLine(SessionResult.Done(HotspotResult.Error(reason)), "2.0 s"))
+        }
+    }
+
+    @Test fun legacyUnavailableLogsAsHelperError() {
+        assertEquals("Hotspot on failed — helper reported an error (1.0 s)",
+            onFailedLine(SessionResult.Done(HotspotResult.Unavailable), "1.0 s"))
+        assertEquals("Hotspot off failed — helper reported an error (1.0 s), retry scheduled",
+            offFailedLine(SessionResult.Done(HotspotResult.Unavailable), "1.0 s"))
+    }
+
+    @Test fun unknownErrorTextIsNeverLogged() {
+        val on = onFailedLine(SessionResult.Done(HotspotResult.Error("raw text 10.0.0.2")), "1.0 s")
+        val off = offFailedLine(SessionResult.Done(HotspotResult.Error("raw text 10.0.0.2")), "1.0 s")
+        assertEquals("Hotspot on failed — helper reported an error (1.0 s)", on)
+        assertTrue(!off.contains("raw text") && !off.contains("10.0.0.2"))
+        assertTrue(off.contains("helper reported an error"))
     }
 }

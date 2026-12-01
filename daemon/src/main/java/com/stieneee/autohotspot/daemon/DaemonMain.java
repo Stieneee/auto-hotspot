@@ -213,16 +213,15 @@ public final class DaemonMain {
 
     private static final int TETHERING_WIFI = 0;
 
-    // Cached synthesized system Context. `systemContextTried` distinguishes
-    // "not attempted yet" from "attempted and failed (null)".
+    // Cached synthesized system Context. Only a success is cached: a failed attempt
+    // leaves this null ("not tried"), so the next request tries again instead of
+    // answering ERR_UNSUPPORTED for the whole life of the process.
     private static Object systemContext;
-    private static boolean systemContextTried;
 
     private static synchronized Object systemContext() {
-        if (systemContextTried) {
+        if (systemContext != null) {
             return systemContext;
         }
-        systemContextTried = true;
         try {
             Class<?> looperCls = Class.forName("android.os.Looper");
             Object mainLooper = looperCls.getMethod("getMainLooper").invoke(null);
@@ -231,8 +230,9 @@ public final class DaemonMain {
             }
             Class<?> atCls = Class.forName("android.app.ActivityThread");
             Object at = atCls.getMethod("systemMain").invoke(null);
-            systemContext = at.getClass().getMethod("getSystemContext").invoke(at);
-            applyShellIdentity(systemContext);
+            Object ctx = at.getClass().getMethod("getSystemContext").invoke(at);
+            applyShellIdentity(ctx);
+            systemContext = ctx;
         } catch (Throwable t) {
             systemContext = null;
         }
@@ -339,10 +339,10 @@ public final class DaemonMain {
                     "startTethering", requestCls, Executor.class, cbCls);
             start.invoke(tm, request, executor, callback);
 
-            // Keep this below the client's socket read timeout (3000 ms) so a
-            // timeout reply is actually delivered (and the start-softap fallback
-            // can fire) instead of the client giving up first.
-            boolean signalled = latch.await(2500, TimeUnit.MILLISECONDS);
+            // A cold helper can take several seconds to start tethering. Keep this
+            // below the client's START_TIMEOUT_MS (10 s) so the timeout reply is
+            // delivered instead of the client giving up first.
+            boolean signalled = latch.await(8000, TimeUnit.MILLISECONDS);
             if (!signalled) {
                 return "ERR_UNSUPPORTED start timeout";
             }
