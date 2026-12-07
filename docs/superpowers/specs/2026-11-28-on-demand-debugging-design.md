@@ -429,19 +429,61 @@ Pixel 7a, Android 17. Automated: 244 unit tests pass at `7154d48`.
 | – | First switch after an overnight idle | **Failed once** on the build before `2860d20`; fixed in `2860d20` and `7154d48`. Not yet re-observed after a real overnight idle |
 | – | Late "Allow" on Android's network dialog | **Not run** |
 | – | Two triggers within a few seconds | **Not run** on the phone (covered by unit tests); the second trigger type does not fire at all, see Known issues |
+| – | A week of daily use (build `7154d48`) | **One outage.** Normal on the days the log covers, except 16 hours from a late-evening off-timer to the next afternoon in which three car connects did not switch the hotspot on and the hotspot could not be switched off. Cause and fix: "Background network restrictions" below. The first switch after an overnight idle worked (2.6 s) on the one morning the log shows |
+| – | Loopback reachable from the background with the exemption | **Pass** in forced deep idle, unplugged, as the app's uid. Not yet observed over days of real use with the fixed build |
 
 Also observed on the phone: the paired key is accepted on the plain TCP
 port with no dialog; the warmed-up helper answers its first request 1.3
 seconds after launch.
+
+## Background network restrictions (found 2026-12-06)
+
+A week of real use ended in a 16-hour outage with no reboot. The cause was
+measured on the phone, connecting as the app's uid:
+
+| Situation | `127.0.0.1:5555` reachable by the app |
+|---|---|
+| App in the background, phone awake and charging, no exemption | No (`APP_STANDBY`, `APP_BACKGROUND`) |
+| App in the background, phone idle | No (`DOZE` as well) |
+| Within about ten seconds of a Bluetooth connect broadcast | Yes (Android's temporary allowlist) |
+| App on the battery-optimisation allowlist, forced deep idle, unplugged | Yes |
+
+Android's background network restrictions apply to loopback. The app
+reaches adb and its helper over loopback, so everything it does from a
+background job — the off-timer, the periodic set-up check, crash recovery —
+was blocked whenever the app had been idle, while car-triggered switches
+worked only because of the Bluetooth exemption. The app read a blocked
+connect as "the debugging port did not open", un-primed itself after two of
+them, and its background set-up attempts were then blocked the same way
+until the next car connect. Earlier unexplained failures fit the same
+cause: the off-timer failing at its socket timeout in the July log, and a
+slow first switch outlasting the ten-second exemption.
+
+What changed:
+
+- **The app puts itself on the battery-optimisation allowlist**
+  (`dumpsys deviceidle whitelist +<package>`, run over adb) during set-up
+  and again at every helper launch. The status card warns, with a button
+  that opens Android's own request, if the exemption is missing.
+- **A blocked connect is named as such** ("blocked by battery
+  optimisation") and never counts towards un-priming.
+- **The off-timer retry backs off** (off-delay, ten minutes, thirty
+  minutes), logs once per cause instead of on every retry, and runs as soon
+  as set-up recovers.
+
+This is a requirement of the design that the original did not know about:
+without the exemption only the first ten seconds after a Bluetooth event
+are usable.
 
 ## Known issues
 
 - **The wireless-charger trigger does not fire.** Android has not delivered
   the charger-connected broadcast to manifest-registered receivers since
   Android 8, so the receiver is never called. This predates this change.
-- **The off-timer can run several minutes late** on an idle phone (a
-  three-minute delay fired after seven and eight minutes), because Android
-  defers background work. The hotspot stays on that much longer.
+- **The off-timer can run late** on an idle phone (a three-minute delay
+  has fired after 5, 7, 15 and 25 minutes), because Android defers
+  background work. The hotspot stays on that much longer. The
+  battery-optimisation exemption may reduce this; not yet measured.
 - **A hotspot the app cannot identify may be treated as its own.** If the
   helper cannot report the hotspot's state at all and a start is confirmed
   only by seeing the hotspot on afterwards, the app takes ownership and
