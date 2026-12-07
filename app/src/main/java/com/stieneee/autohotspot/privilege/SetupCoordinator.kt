@@ -269,7 +269,12 @@ class SetupCoordinator(
         when (val tls = adb.connectTls(TLS_TIMEOUT_MS)) {
             TlsResult.Ok -> Unit
             TlsResult.PairingRequired -> return Step(SetupOutcome.NeedsPairing, "Set-up needs pairing")
-            is TlsResult.Unreachable -> return failed(tls.msg, "could not reach adb")
+            // Without the exemption Android blocks this connect in the background; say so.
+            is TlsResult.Unreachable -> return failed(
+                tls.msg,
+                if (runCatching { switches.backgroundAllowed() }.getOrDefault(true)) "could not reach adb"
+                else PrivilegedSession.BLOCKED,
+            )
         }
         // The exemption is asked for alongside the permission; set-up does not depend on getting it.
         if (!switches.hasPermission() || !switches.backgroundAllowed()) {

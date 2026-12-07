@@ -161,6 +161,47 @@ class PrivilegedSessionTest {
         assertFalse(store.state.sessionInProgress)
     }
 
+    @Test fun blockedPortIsReportedAsBlockedAndNeverUnprimes() = runTest {
+        // One earlier miss: a second ordinary miss would un-prime.
+        store.state = primed.copy(portMisses = 1)
+        switches.background = false
+        adb.opensAfterEnable = false
+        repeat(2) {
+            assertEquals(SessionResult.Failed(PrivilegedSession.BLOCKED), session().run { 1 })
+        }
+        assertEquals("blocked by battery optimisation", PrivilegedSession.BLOCKED)
+        assertEquals(1, store.state.primedBootCount)
+        assertEquals(1, store.state.portMisses)
+        assertEquals(listOf(true, false, true, false), switches.usbWrites)
+        assertFalse(store.state.sessionInProgress)
+    }
+
+    @Test fun portMissStillUnprimesOnTheSecondMissWhenExempt() = runTest {
+        switches.background = true
+        adb.opensAfterEnable = false
+        assertEquals(SessionResult.Failed(PrivilegedSession.PORT_DID_NOT_OPEN), session().run { 1 })
+        assertEquals(1, store.state.portMisses)
+        assertEquals(SessionResult.NotPrimed, session().run { 1 })
+        assertNull(store.state.primedBootCount)
+        assertEquals(listOf(true, false, true, false), switches.usbWrites)
+    }
+
+    @Test fun launchThatCannotConnectWhileNotExemptIsReportedAsBlocked() = runTest {
+        store.state = primed.copy(portMisses = 1)
+        switches.background = false
+        adb.launch = LaunchResult.Failed("failed to connect to /127.0.0.1 (port 5555)")
+        assertEquals(SessionResult.Failed(PrivilegedSession.BLOCKED), session().run { 1 })
+        assertEquals(1, store.state.primedBootCount)
+        assertEquals(1, store.state.portMisses)
+        assertEquals(listOf(true, false), switches.usbWrites)
+    }
+
+    @Test fun launchThatCannotConnectWhenExemptIsStillUnreachable() = runTest {
+        switches.background = true
+        adb.launch = LaunchResult.Failed("failed to connect to /127.0.0.1 (port 5555)")
+        assertEquals(SessionResult.Failed(PrivilegedSession.ADB_UNREACHABLE), session().run { 1 })
+    }
+
     @Test fun unauthorisedKeyNeedsPairingStaysPrimedAndSwitchesOff() = runTest {
         adb.launch = LaunchResult.Unauthorised
         assertEquals(SessionResult.NeedsPairing, session().run { 1 })

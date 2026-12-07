@@ -117,6 +117,13 @@ class TriggerFlowTest {
             offFailedLine(SessionResult.Failed(PrivilegedSession.BUSY), "8.0 s"))
     }
 
+    @Test fun blockedFailureNamesTheCause() {
+        assertEquals("Hotspot on failed — blocked by battery optimisation (2.1 s)",
+            onFailedLine(SessionResult.Failed(PrivilegedSession.BLOCKED), "2.1 s"))
+        assertEquals("Hotspot off failed — blocked by battery optimisation (2.1 s), retry scheduled",
+            offFailedLine(SessionResult.Failed(PrivilegedSession.BLOCKED), "2.1 s"))
+    }
+
     @Test fun failureLinesNeverCarryTheLibraryMessage() {
         val raw = SessionResult.Failed("java.net.ConnectException: failed to connect to /10.0.0.2 (port 5555)")
         assertEquals("Hotspot on failed — unexpected error (1.0 s)", onFailedLine(raw, "1.0 s"))

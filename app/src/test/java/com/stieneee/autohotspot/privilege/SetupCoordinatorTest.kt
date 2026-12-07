@@ -419,6 +419,15 @@ class SetupCoordinatorTest {
         assertEquals(2, logs.count { it == "Set-up failed: could not reach adb" })
     }
 
+    @Test fun unreachableWhileNotExemptLogsBlocked() = runTest {
+        switches.background = false
+        adb.tls = TlsResult.Unreachable("failed to connect to /127.0.0.1 (port 37000)")
+        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
+        assertTrue("Set-up failed: blocked by battery optimisation" in logs)
+        assertTrue(logs.none { it == "Set-up failed: could not reach adb" })
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
     @Test fun unattendedKnownNetworkPrimesAndRestoresWirelessOff() = runTest {
         assertEquals(SetupOutcome.Ready, coordinator().ensureReady(ownerPresent = false))
         assertEquals(listOf(true, false), switches.wirelessWrites)

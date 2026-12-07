@@ -144,6 +144,7 @@ internal fun sessionFailureText(r: SessionResult<*>): String = when (r) {
         PrivilegedSession.ADB_UNREACHABLE -> "could not reach adb"
         PrivilegedSession.USB_ON_FAILED -> "could not switch USB debugging on"
         PrivilegedSession.PORT_DID_NOT_OPEN -> "debugging port did not open"
+        PrivilegedSession.BLOCKED -> "blocked by battery optimisation"
         else -> "unexpected error"
     }
     is SessionResult.Done -> helperFailureReason(r.value)

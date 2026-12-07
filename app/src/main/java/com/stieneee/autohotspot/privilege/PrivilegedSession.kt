@@ -123,6 +123,14 @@ class PrivilegedSession(
 
     /** Persists what the session learned and returns the caller's result. */
     private suspend fun <T> record(initial: PrivilegeState, outcome: JobResult<T>): SessionResult<T> {
+        val couldNotConnect = !outcome.gotPort || outcome.result == SessionResult.Failed(ADB_UNREACHABLE)
+        // Without the battery-optimisation exemption Android blocks the app's loopback connects in
+        // the background, so a missed port or failed connect says nothing about adbd or set-up: it
+        // is reported as blocked, counts no miss and never un-primes. The check is made only after
+        // a failed connect; if it cannot be made, the ordinary rules apply.
+        if (couldNotConnect && !runCatching { switches.backgroundAllowed() }.getOrDefault(true)) {
+            return SessionResult.Failed(BLOCKED)
+        }
         if (!outcome.gotPort) {
             // A slow adbd start can miss the budget once; only a second miss in a row un-primes.
             val unprime = initial.portMisses + 1 >= PORT_MISSES_TO_UNPRIME
@@ -219,6 +227,8 @@ class PrivilegedSession(
         const val USB_ON_FAILED = "could not switch USB debugging on"
         const val ADB_UNREACHABLE = "could not reach adb"
         const val PORT_DID_NOT_OPEN = "debugging port did not open"
+        /** Android's background network restrictions blocked the app's loopback connections. */
+        const val BLOCKED = "blocked by battery optimisation"
         const val PORT_MISSES_TO_UNPRIME = 2
         const val PORT_UP_BUDGET_MS = 3_000L
         const val PORT_DOWN_BUDGET_MS = 2_000L
