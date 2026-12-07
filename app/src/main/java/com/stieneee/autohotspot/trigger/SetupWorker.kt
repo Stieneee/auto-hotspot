@@ -7,6 +7,7 @@ import androidx.work.WorkerParameters
 import com.stieneee.autohotspot.core.ReadinessPolicy
 import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
 import com.stieneee.autohotspot.data.DataStoreSettingsRepository
+import com.stieneee.autohotspot.privilege.LibadbLocalAdb
 import com.stieneee.autohotspot.privilege.PairingNotification
 import com.stieneee.autohotspot.privilege.PrivilegedSession
 import com.stieneee.autohotspot.privilege.RecoveryGuard
@@ -18,7 +19,7 @@ object SetupWork {
     /**
      * One background check: USB crash recovery, then any owed Wireless debugging switch-off (not
      * on the post-pairing run), then set-up, then, once Ready, a pending off-timer retry is run
-     * now ([offTimerDue]) and the key is kept fresh if due.
+     * now ([offTimerDue], unless [loopbackBlocked]) and the key is kept fresh if due.
      */
     suspend fun run(
         recover: suspend () -> Boolean,
@@ -28,6 +29,7 @@ object SetupWork {
         refreshKey: suspend () -> Unit,
         afterPairing: Boolean = false,
         offTimerDue: suspend () -> Boolean = { false },
+        loopbackBlocked: suspend () -> Boolean = { false },
         runOffTimerNow: suspend () -> Unit = {},
     ) {
         recover()
@@ -36,8 +38,8 @@ object SetupWork {
         // before set-up has had its chance.
         if (!afterPairing) settleWireless()
         if (ensureReady() !is SetupOutcome.Ready) return
-        // The app can act again, so a switch-off waiting for its retry need not wait any longer.
-        if (offTimerDue()) runOffTimerNow()
+        // A switch-off waiting for its retry need not wait any longer if the app can act now.
+        runOffTimerNowIfDue(offTimerDue, loopbackBlocked, runOffTimerNow)
         if (keyNeedsRefresh()) refreshKey()
     }
 
@@ -93,6 +95,7 @@ class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 offTimerDue = {
                     offTimerShouldRunNow(DataStoreSettingsRepository(ctx).current().state, store.current())
                 },
+                loopbackBlocked = { LibadbLocalAdb(ctx).loopbackBlocked() },
                 runOffTimerNow = { OffTimerWorker.schedule(ctx, delayMinutes = 0) },
             )
         } catch (e: CancellationException) {

@@ -7,6 +7,7 @@ import com.stieneee.autohotspot.privilege.HotspotProtocol
 import com.stieneee.autohotspot.privilege.HotspotResult
 import com.stieneee.autohotspot.privilege.PrivilegedSession
 import com.stieneee.autohotspot.privilege.SessionResult
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -81,6 +82,56 @@ class OffTimerRetryTest {
             state = OffTimerLog.afterFailure(state, reason)
         }
         assertEquals(2, lines)
+    }
+
+    private class Recorder {
+        val calls = mutableListOf<String>()
+        var record = PrivilegeState()
+        suspend fun report(wasOwned: Boolean, out: OffOutcome, offDelayMinutes: Int = 5) = reportOffTimer(
+            wasOwned = wasOwned,
+            out = out,
+            offDelayMinutes = offDelayMinutes,
+            took = "1.0 s",
+            record = { record },
+            persist = { t -> calls += "persist"; record = t(record) },
+            schedule = { calls += "schedule:$it" },
+            logTimer = { calls += "timer:$it" },
+            logHotspot = { calls += "hotspot:$it" },
+        )
+    }
+
+    private val failedOff = OffOutcome(AutoHotspotState(emptySet(), true), retry = true, session = blocked)
+
+    @Test fun retryRecordIsPersistedBeforeTheRetryIsScheduled() = runTest {
+        // Scheduling REPLACEs this worker's own unique work, which cancels it: nothing after it may run.
+        val r = Recorder()
+        r.report(wasOwned = true, out = failedOff)
+        assertEquals(
+            listOf(
+                "timer:Hotspot off failed — blocked by battery optimisation (1.0 s), retry scheduled",
+                "persist",
+                "schedule:5",
+            ),
+            r.calls,
+        )
+        assertEquals("schedule is last", "schedule:5", r.calls.last())
+        assertEquals(1, r.record.offRetries)
+    }
+
+    @Test fun repeatedFailuresLogOnceAndBackOff() = runTest {
+        val r = Recorder()
+        repeat(3) { r.report(wasOwned = true, out = failedOff) }
+        assertEquals(1, r.calls.count { it.startsWith("timer:") })
+        assertEquals(listOf("schedule:5", "schedule:10", "schedule:30"), r.calls.filter { it.startsWith("schedule:") })
+    }
+
+    @Test fun successResetsTheRecordAndLogsTheSwitchOff() = runTest {
+        val r = Recorder()
+        r.record = PrivilegeState(offRetries = 3, lastOffFailure = "blocked by battery optimisation")
+        r.report(wasOwned = true, out = OffOutcome(AutoHotspotState(), retry = false))
+        assertEquals(listOf("persist", "hotspot:Hotspot turned off (1.0 s)"), r.calls)
+        assertEquals(0, r.record.offRetries)
+        assertNull(r.record.lastOffFailure)
     }
 
     private val retrying = PrivilegeState(offRetries = 1, lastOffFailure = "blocked by battery optimisation")

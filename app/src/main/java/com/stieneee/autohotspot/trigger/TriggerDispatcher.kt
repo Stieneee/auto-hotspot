@@ -93,22 +93,17 @@ class TriggerDispatcher(
             sessions = sessions,
             save = ::persist,
             report = { settings, out, tookMs ->
-                val took = formatDuration(tookMs)
-                if (out.retry) {
-                    val record = retryRecord()
-                    val reason = offFailureReason(out.session)
-                    if (OffTimerLog.logsFailure(record, reason)) {
-                        ActivityLog.log(context, ActivityEventType.TIMER, offFailedLine(out.session, took))
-                    }
-                    // Scheduled before the record is written, so a storage error cannot lose the retry.
-                    OffTimerWorker.schedule(context, offRetryDelayMinutes(record.offRetries, settings.offDelayMinutes))
-                    updateRetries { OffTimerLog.afterFailure(it, reason) }
-                } else {
-                    updateRetries(OffTimerLog::reset)
-                    if (settings.state.ownedByApp && !out.state.ownedByApp) {
-                        ActivityLog.log(context, ActivityEventType.HOTSPOT, "Hotspot turned off ($took)")
-                    }
-                }
+                reportOffTimer(
+                    wasOwned = settings.state.ownedByApp,
+                    out = out,
+                    offDelayMinutes = settings.offDelayMinutes,
+                    took = formatDuration(tookMs),
+                    record = ::retryRecord,
+                    persist = ::updateRetries,
+                    schedule = { OffTimerWorker.schedule(context, it) },
+                    logTimer = { ActivityLog.log(context, ActivityEventType.TIMER, it) },
+                    logHotspot = { ActivityLog.log(context, ActivityEventType.HOTSPOT, it) },
+                )
             },
             elapsedMs = SystemClock::elapsedRealtime,
         )

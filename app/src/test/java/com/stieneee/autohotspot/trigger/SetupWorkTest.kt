@@ -69,6 +69,17 @@ class SetupWorkTest {
         assertEquals(0, ranNow)
     }
 
+    @Test fun offTimerIsNotRunNowWhileLoopbackIsBlocked() = runTest {
+        var ranNow = 0
+        SetupWork.run(
+            { false }, { false }, { SetupOutcome.Ready }, { false }, { },
+            offTimerDue = { true },
+            loopbackBlocked = { true },
+            runOffTimerNow = { ranNow++ },
+        )
+        assertEquals(0, ranNow)
+    }
+
     @Test fun recoveryOnlyRunSwitchesOffAndDoesNothingElse() = runTest {
         val calls = mutableListOf<String>()
         SetupWork.recoverOnly({ calls += "recover"; true }, { ignoreGrace -> calls += "settle:$ignoreGrace"; true })
