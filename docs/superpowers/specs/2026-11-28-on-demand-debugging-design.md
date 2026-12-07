@@ -448,7 +448,8 @@ measured on the phone, connecting as the app's uid:
 | Within about ten seconds of a Bluetooth connect broadcast | Yes (Android's temporary allowlist) |
 | App on the battery-optimisation allowlist, forced deep idle, unplugged | Yes |
 
-Android's background network restrictions apply to loopback. The app
+Android's App Standby and Doze restrictions apply to loopback (the
+background restriction on its own, `APP_BACKGROUND`, was measured not to). The app
 reaches adb and its helper over loopback, so everything it does from a
 background job — the off-timer, the periodic set-up check, crash recovery —
 was blocked whenever the app had been idle, while car-triggered switches
@@ -466,7 +467,15 @@ What changed:
   and again at every helper launch. The status card warns, with a button
   that opens Android's own request, if the exemption is missing.
 - **A blocked connect is named as such** ("blocked by battery
-  optimisation") and never counts towards un-priming.
+  optimisation") and never counts towards un-priming. The app tells
+  "blocked" from "closed" with a self-test: it connects to a listener of its
+  own on `127.0.0.1`. Measured on the phone, a blocked connect times out, a
+  closed port refuses at once, and the self-connect is blocked exactly when
+  the connect to adb is.
+- **A blocked session writes nothing.** When blocked, the app cannot see
+  whether the debugging port is open, so it can no longer tell its own
+  debugging from the owner's. It therefore stops before switching anything,
+  unless a crashed session left a record that it owes a switch-off.
 - **The off-timer retry backs off** (off-delay, ten minutes, thirty
   minutes), logs once per cause instead of on every retry, and runs as soon
   as set-up recovers.
