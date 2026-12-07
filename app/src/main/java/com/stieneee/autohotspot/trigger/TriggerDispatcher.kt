@@ -2,16 +2,17 @@ package com.stieneee.autohotspot.trigger
 
 import android.content.Context
 import android.os.SystemClock
-import androidx.work.*
 import com.stieneee.autohotspot.core.*
 import com.stieneee.autohotspot.data.ActivityLog
+import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
+import com.stieneee.autohotspot.data.PrivilegeStateStore
 import com.stieneee.autohotspot.data.SettingsRepository
 import com.stieneee.autohotspot.privilege.FallbackPrompt
 import com.stieneee.autohotspot.privilege.HotspotResult
 import com.stieneee.autohotspot.privilege.HotspotSessions
 import com.stieneee.autohotspot.privilege.NotificationFallback
 import com.stieneee.autohotspot.privilege.SessionResult
-import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 
 /**
  * Android side of trigger handling: logging, notifications and WorkManager. The read → decide →
@@ -21,8 +22,9 @@ class TriggerDispatcher(
     private val context: Context,
     private val repo: SettingsRepository,
     private val sessions: HotspotSessions,
+    /** Holds the off-timer's retry record ([PrivilegeState.offRetries], [PrivilegeState.lastOffFailure]). */
+    private val privilege: PrivilegeStateStore = DataStorePrivilegeStateStore(context),
 ) {
-    private val offTimerWork = "off_timer"
 
     suspend fun onEvent(event: TriggerEvent) {
         ActivityLog.log(context, ActivityEventType.TRIGGER, triggerText(event))
@@ -36,7 +38,7 @@ class TriggerDispatcher(
         )
     }
 
-    private fun report(out: OnOutcome, took: String) {
+    private suspend fun report(out: OnOutcome, took: String) {
         when (val session = out.session) {
             null -> {}
             is SessionResult.Done -> when (val r = session.value) {
@@ -64,19 +66,28 @@ class TriggerDispatcher(
         for (a in out.actions) when (a) {
             is HotspotAction.StartOffTimer -> {
                 ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer started (${a.delayMinutes} min)")
-                scheduleOffTimer(a.delayMinutes)
+                OffTimerWorker.schedule(context, a.delayMinutes)
+                updateRetries(OffTimerLog::reset)
             }
             is HotspotAction.CancelOffTimer -> {
                 ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer cancelled")
-                cancelOffTimer()
+                OffTimerWorker.cancel(context)
+                updateRetries(OffTimerLog::reset)
             }
             // The turn-on already happened inside the session; reduce() never emits TurnOff here.
             is HotspotAction.TurnOn, is HotspotAction.TurnOff, is HotspotAction.None -> {}
         }
     }
 
+    /**
+     * A failed switch-off is retried with a growing delay ([offRetryDelayMinutes]); "Off-timer
+     * fired" is logged for a timer's first fire only, and a failure line only when its reason
+     * changes ([OffTimerLog]), so a long outage cannot push the history out of the log.
+     */
     suspend fun onOffTimerFired() {
-        ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer fired")
+        if (OffTimerLog.logsFired(retryRecord())) {
+            ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer fired")
+        }
         TriggerFlow.handleOffTimer(
             load = { repo.current() },
             sessions = sessions,
@@ -84,15 +95,42 @@ class TriggerDispatcher(
             report = { settings, out, tookMs ->
                 val took = formatDuration(tookMs)
                 if (out.retry) {
-                    ActivityLog.log(context, ActivityEventType.TIMER, offFailedLine(out.session, took))
-                    // Floor the retry delay at 1 min so a 0-minute setting cannot spin a tight loop.
-                    scheduleOffTimer(maxOf(settings.offDelayMinutes, 1))
-                } else if (settings.state.ownedByApp && !out.state.ownedByApp) {
-                    ActivityLog.log(context, ActivityEventType.HOTSPOT, "Hotspot turned off ($took)")
+                    val record = retryRecord()
+                    val reason = offFailureReason(out.session)
+                    if (OffTimerLog.logsFailure(record, reason)) {
+                        ActivityLog.log(context, ActivityEventType.TIMER, offFailedLine(out.session, took))
+                    }
+                    // Scheduled before the record is written, so a storage error cannot lose the retry.
+                    OffTimerWorker.schedule(context, offRetryDelayMinutes(record.offRetries, settings.offDelayMinutes))
+                    updateRetries { OffTimerLog.afterFailure(it, reason) }
+                } else {
+                    updateRetries(OffTimerLog::reset)
+                    if (settings.state.ownedByApp && !out.state.ownedByApp) {
+                        ActivityLog.log(context, ActivityEventType.HOTSPOT, "Hotspot turned off ($took)")
+                    }
                 }
             },
             elapsedMs = SystemClock::elapsedRealtime,
         )
+    }
+
+    /** The retry record; unreadable storage reads as a fresh timer, which logs as before. */
+    private suspend fun retryRecord(): PrivilegeState = try {
+        privilege.current()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        PrivilegeState()
+    }
+
+    /** Best-effort: a storage error must not stop the off-timer's own work. */
+    private suspend fun updateRetries(transform: (PrivilegeState) -> PrivilegeState) {
+        try {
+            privilege.update(transform)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     private fun formatDuration(ms: Long): String = "%.1f s".format(ms / 1000.0)
@@ -104,17 +142,5 @@ class TriggerDispatcher(
 
     private suspend fun persist(state: AutoHotspotState) {
         repo.update { it.copy(state = state) }
-    }
-
-    private fun cancelOffTimer() {
-        WorkManager.getInstance(context).cancelUniqueWork(offTimerWork)
-    }
-
-    private fun scheduleOffTimer(delayMinutes: Int) {
-        val work = OneTimeWorkRequestBuilder<OffTimerWorker>()
-            .setInitialDelay(delayMinutes.toLong(), TimeUnit.MINUTES)
-            .build()
-        WorkManager.getInstance(context)
-            .enqueueUniqueWork(offTimerWork, ExistingWorkPolicy.REPLACE, work)
     }
 }

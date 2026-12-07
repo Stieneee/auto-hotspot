@@ -35,6 +35,8 @@ class DataStorePrivilegeStateStore(context: Context) : PrivilegeStateStore {
         val setupFailures = intPreferencesKey("setupFailures")
         val lastFailure = longPreferencesKey("lastSetupFailureAtMs")
         val lastLogged = stringPreferencesKey("lastLoggedSetupOutcome")
+        val offRetries = intPreferencesKey("offRetries")
+        val lastOffFailure = stringPreferencesKey("lastOffFailure")
     }
 
     private fun map(p: Preferences): PrivilegeState = PrivilegeState(
@@ -55,6 +57,8 @@ class DataStorePrivilegeStateStore(context: Context) : PrivilegeStateStore {
         setupFailures = p[Keys.setupFailures] ?: 0,
         lastSetupFailureAtMs = p[Keys.lastFailure],
         lastLoggedSetupOutcome = p[Keys.lastLogged],
+        offRetries = p[Keys.offRetries] ?: 0,
+        lastOffFailure = p[Keys.lastOffFailure],
     )
 
     private fun <T> MutablePreferences.put(key: Preferences.Key<T>, value: T?) {
@@ -82,6 +86,8 @@ class DataStorePrivilegeStateStore(context: Context) : PrivilegeStateStore {
             prefs[Keys.setupFailures] = next.setupFailures
             prefs.put(Keys.lastFailure, next.lastSetupFailureAtMs)
             prefs.put(Keys.lastLogged, next.lastLoggedSetupOutcome)
+            prefs[Keys.offRetries] = next.offRetries
+            prefs.put(Keys.lastOffFailure, next.lastOffFailure)
         }
     }
 }

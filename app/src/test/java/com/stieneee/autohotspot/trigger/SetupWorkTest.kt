@@ -44,6 +44,31 @@ class SetupWorkTest {
         assertEquals(listOf("recover", "settle"), calls)
     }
 
+    @Test fun readyWithAnOwnedIdleHotspotRunsTheOffTimerNow() = runTest {
+        var ranNow = 0
+        SetupWork.run(
+            { false }, { false }, { SetupOutcome.Ready }, { false }, { },
+            offTimerDue = { true },
+            runOffTimerNow = { ranNow++ },
+        )
+        assertEquals(1, ranNow)
+    }
+
+    @Test fun offTimerIsNotRunNowWhenNotReadyOrNotDue() = runTest {
+        var ranNow = 0
+        SetupWork.run(
+            { false }, { false }, { SetupOutcome.Failed("x") }, { false }, { },
+            offTimerDue = { true },
+            runOffTimerNow = { ranNow++ },
+        )
+        SetupWork.run(
+            { false }, { false }, { SetupOutcome.Ready }, { false }, { },
+            offTimerDue = { false },
+            runOffTimerNow = { ranNow++ },
+        )
+        assertEquals(0, ranNow)
+    }
+
     @Test fun recoveryOnlyRunSwitchesOffAndDoesNothingElse() = runTest {
         val calls = mutableListOf<String>()
         SetupWork.recoverOnly({ calls += "recover"; true }, { ignoreGrace -> calls += "settle:$ignoreGrace"; true })

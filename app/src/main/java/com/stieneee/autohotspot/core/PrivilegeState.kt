@@ -27,6 +27,10 @@ data class PrivilegeState(
     val lastSetupFailureAtMs: Long? = null,
     /** The last set-up line written to the activity log, so repeats are not logged again. */
     val lastLoggedSetupOutcome: String? = null,
+    /** Retries scheduled for the current off-timer after a failed switch-off. */
+    val offRetries: Int = 0,
+    /** The reason of the last switch-off failure written to the activity log for this timer. */
+    val lastOffFailure: String? = null,
 )
 
 /**

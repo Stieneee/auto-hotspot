@@ -6,6 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.stieneee.autohotspot.core.ReadinessPolicy
 import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
+import com.stieneee.autohotspot.data.DataStoreSettingsRepository
 import com.stieneee.autohotspot.privilege.PairingNotification
 import com.stieneee.autohotspot.privilege.PrivilegedSession
 import com.stieneee.autohotspot.privilege.RecoveryGuard
@@ -16,7 +17,8 @@ import kotlinx.coroutines.CancellationException
 object SetupWork {
     /**
      * One background check: USB crash recovery, then any owed Wireless debugging switch-off (not
-     * on the post-pairing run), then set-up, then key keep-fresh if due.
+     * on the post-pairing run), then set-up, then, once Ready, a pending off-timer retry is run
+     * now ([offTimerDue]) and the key is kept fresh if due.
      */
     suspend fun run(
         recover: suspend () -> Boolean,
@@ -25,13 +27,18 @@ object SetupWork {
         keyNeedsRefresh: suspend () -> Boolean,
         refreshKey: suspend () -> Unit,
         afterPairing: Boolean = false,
+        offTimerDue: suspend () -> Boolean = { false },
+        runOffTimerNow: suspend () -> Unit = {},
     ) {
         recover()
         // After pairing the debt is fresh and this run's own set-up switches Wireless debugging
         // off through it; settling first would switch it off (or fail, with no permission yet)
         // before set-up has had its chance.
         if (!afterPairing) settleWireless()
-        if (ensureReady() is SetupOutcome.Ready && keyNeedsRefresh()) refreshKey()
+        if (ensureReady() !is SetupOutcome.Ready) return
+        // The app can act again, so a switch-off waiting for its retry need not wait any longer.
+        if (offTimerDue()) runOffTimerNow()
+        if (keyNeedsRefresh()) refreshKey()
     }
 
     /** The recovery-guard run: only the two switch-offs, never a switch-on. */
@@ -83,6 +90,10 @@ class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 // The connect itself refreshes the key, so an empty session is enough.
                 refreshKey = { session.run { } },
                 afterPairing = afterPairing,
+                offTimerDue = {
+                    offTimerShouldRunNow(DataStoreSettingsRepository(ctx).current().state, store.current())
+                },
+                runOffTimerNow = { OffTimerWorker.schedule(ctx, delayMinutes = 0) },
             )
         } catch (e: CancellationException) {
             throw e
