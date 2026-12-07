@@ -12,10 +12,23 @@ sealed interface TlsResult {
     data class Unreachable(val msg: String) : TlsResult
 }
 
+/**
+ * Puts [packageName] on the battery-optimisation allowlist, which the shell user may do. Without
+ * it Android's background network restrictions block the app's loopback connections to adb and
+ * the helper. Used by set-up and before every helper launch.
+ */
+internal fun backgroundAllowlistCommand(packageName: String): String =
+    "dumpsys deviceidle whitelist +$packageName"
+
 /** The adb-over-TLS steps of set-up, which need Wireless debugging on. */
 interface SetupAdb {
     suspend fun connectTls(timeoutMs: Long): TlsResult
-    suspend fun grantPermission(): Boolean
+    /**
+     * Grants WRITE_SECURE_SETTINGS and puts the app on the battery-optimisation allowlist, both
+     * over the set-up's adb connection. Each is attempted whatever the other's result; true when
+     * both commands ran.
+     */
+    suspend fun grantPrivileges(): Boolean
     /**
      * Puts adbd in plain TCP mode on port 5555. [mayRequest] is called once, immediately before
      * the TCP-mode request would be sent, and nowhere else; the request is sent only if it returns
@@ -40,12 +53,19 @@ class LibadbSetupAdb(context: Context) : SetupAdb {
             },
         )
 
-    // The coordinator's hasPermission() re-check decides whether the grant worked.
-    override suspend fun grantPermission(): Boolean =
-        AdbManager.autoShell(
+    // The coordinator's hasPermission() re-check decides whether the grant worked; the
+    // exemption is best-effort and set-up does not depend on it.
+    override suspend fun grantPrivileges(): Boolean {
+        val permission = AdbManager.autoShell(
             appContext,
             listOf("pm", "grant", appContext.packageName, "android.permission.WRITE_SECURE_SETTINGS"),
         ).isSuccess
+        val exemption = AdbManager.autoShell(
+            appContext,
+            listOf(backgroundAllowlistCommand(appContext.packageName)),
+        ).isSuccess
+        return permission && exemption
+    }
 
     /*
      * Plain TCP mode, by the owner's decision. A loopback-only listener

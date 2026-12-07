@@ -93,19 +93,28 @@ class DaemonLauncher(private val context: Context) {
      * shell (and thus the ADB stream) alive just long enough for the setsid-detached daemon to bind
      * its loopback TCP socket before the stream is torn down.
      */
-    private fun stageAndLaunchCommand(): String {
-        val token = DaemonToken.get(appContext)
-        return "echo $dexBase64 | base64 -d > $DEX_PATH; " +
-            "CLASSPATH=$DEX_PATH setsid app_process /system/bin " +
-            "$DAEMON_MAIN $token </dev/null >/dev/null 2>&1 & sleep 1"
-    }
+    private fun stageAndLaunchCommand(): String =
+        helperLaunchCommand(appContext.packageName, dexBase64, DaemonToken.get(appContext))
 
     companion object {
         // Must match DaemonMain.PORT in the daemon module (separate module — can't share a
         // constant, so both sides keep the literal in sync).
         const val PORT = 47837
         private const val DEX_ASSET = "hotspot-daemon.dex"
-        private const val DEX_PATH = "/data/local/tmp/hotspot-daemon.dex"
-        private const val DAEMON_MAIN = "com.stieneee.autohotspot.daemon.DaemonMain"
+        internal const val DEX_PATH = "/data/local/tmp/hotspot-daemon.dex"
+        internal const val DAEMON_MAIN = "com.stieneee.autohotspot.daemon.DaemonMain"
     }
 }
+
+/**
+ * The one shell command line that stages the helper's dex and launches it (see
+ * [DaemonLauncher.stageAndLaunchCommand] for why it must be one line). It first re-asserts the
+ * app's battery-optimisation exemption, so an exemption lost since set-up is restored by the next
+ * switch; its result and output are ignored and never stop the launch. [token] is the helper's
+ * first program argument.
+ */
+internal fun helperLaunchCommand(packageName: String, dexBase64: String, token: String): String =
+    "${backgroundAllowlistCommand(packageName)} >/dev/null 2>&1; " +
+        "echo $dexBase64 | base64 -d > ${DaemonLauncher.DEX_PATH}; " +
+        "CLASSPATH=${DaemonLauncher.DEX_PATH} setsid app_process /system/bin " +
+        "${DaemonLauncher.DAEMON_MAIN} $token </dev/null >/dev/null 2>&1 & sleep 1"

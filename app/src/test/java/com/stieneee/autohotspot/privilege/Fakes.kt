@@ -26,8 +26,11 @@ internal class FakeSwitches : DebugSwitches {
     var wirelessComesOnAfterMs: Long? = null
     var clock: () -> Long = { 0L }
     private var bouncedAt: Long? = null
+    /** False models an app that is not on the battery-optimisation allowlist. */
+    var background = true
 
     override fun hasPermission() = permission
+    override fun backgroundAllowed() = background
     override fun setUsbDebugging(on: Boolean): Boolean {
         onUsbWrite(on)
         usbWrites += on
@@ -152,7 +155,7 @@ internal class FakeSetupAdb : SetupAdb {
     /** When set, a working grant flips this fake's permission on, like the real grant would. */
     var grantSetsPermissionOn: FakeSwitches? = null
     override suspend fun connectTls(timeoutMs: Long): TlsResult { tlsCalls++; onConnectTls(); return tls }
-    override suspend fun grantPermission(): Boolean {
+    override suspend fun grantPrivileges(): Boolean {
         grantCalls++
         if (grantWorks) grantSetsPermissionOn?.permission = true
         return grantWorks

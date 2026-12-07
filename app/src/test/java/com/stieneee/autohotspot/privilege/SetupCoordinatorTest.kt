@@ -473,6 +473,26 @@ class SetupCoordinatorTest {
         assertEquals(listOf(false), switches.wirelessWrites)
     }
 
+    @Test fun setUpDoesNotRequestPrivilegesWhenBothAreHeld() = runTest {
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
+        assertEquals(0, adb.grantCalls)
+    }
+
+    @Test fun setUpRequestsPrivilegesWhenOnlyTheExemptionIsMissing() = runTest {
+        switches.background = false
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
+        assertEquals(1, adb.grantCalls)
+    }
+
+    @Test fun setUpDoesNotFailWhenTheExemptionIsNotObtained() = runTest {
+        // The grant ran but the app is still not on the allowlist afterwards.
+        switches.background = false
+        assertEquals(SetupOutcome.Ready, coordinator().ensureReady(false))
+        assertEquals(4, store.state.primedBootCount)
+        assertEquals(listOf(true, false), switches.wirelessWrites)
+        assertTrue(logs.none { "battery" in it })
+    }
+
     @Test fun lostPairingReportsNeedsPairingAndRestoresWireless() = runTest {
         adb.tls = TlsResult.PairingRequired
         assertEquals(SetupOutcome.NeedsPairing, coordinator().ensureReady(false))

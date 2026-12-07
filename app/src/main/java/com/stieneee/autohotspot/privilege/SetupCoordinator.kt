@@ -32,9 +32,9 @@ sealed interface SetupOutcome {
 }
 
 /**
- * The once-per-boot set-up: adb over TLS (needs Wireless debugging), grant the permission if
- * missing, open the plain TCP listener, put Wireless debugging back. Wireless debugging is
- * switched off again on every path where this class switched it on (or was told to after pairing).
+ * The once-per-boot set-up: adb over TLS (needs Wireless debugging), grant the permission and
+ * the battery-optimisation exemption if either is missing, open the plain TCP listener, put
+ * Wireless debugging back. Wireless debugging is switched off again on every path where this class switched it on (or was told to after pairing).
  */
 class SetupCoordinator(
     private val switches: DebugSwitches,
@@ -271,8 +271,9 @@ class SetupCoordinator(
             TlsResult.PairingRequired -> return Step(SetupOutcome.NeedsPairing, "Set-up needs pairing")
             is TlsResult.Unreachable -> return failed(tls.msg, "could not reach adb")
         }
-        if (!switches.hasPermission()) {
-            adb.grantPermission()
+        // The exemption is asked for alongside the permission; set-up does not depend on getting it.
+        if (!switches.hasPermission() || !switches.backgroundAllowed()) {
+            adb.grantPrivileges()
             if (!switches.hasPermission()) return failed("permission not granted", "permission not granted")
         }
         if (!adb.enableListener(mayRequestTcp)) return failed("listener did not open", "debugging port did not open")
