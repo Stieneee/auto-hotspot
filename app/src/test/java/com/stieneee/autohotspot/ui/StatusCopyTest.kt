@@ -40,6 +40,33 @@ class StatusCopyTest {
         statusCopy(SetupOutcome.Failed("boom"), busy = false),
     )
 
+    private val warning =
+        "Android is restricting Auto-Hotspot in the background. Switches may fail until this is allowed."
+
+    @Test fun backgroundWarningAndButtonShownUnderReadyWhenNotAllowed() {
+        val copy = statusCopy(SetupOutcome.Ready, busy = false, backgroundAllowed = false)
+        assertEquals("✓ Ready — hotspot control active", copy.title)
+        assertEquals(warning, copy.backgroundWarning)
+        assertEquals(true, copy.showAllowBackground)
+        assertEquals("Allow background use", StatusCopy.ALLOW_BACKGROUND)
+    }
+
+    @Test fun backgroundWarningAndButtonShownUnderAFailedOutcomeWhenNotAllowed() {
+        val copy = statusCopy(SetupOutcome.Failed("boom"), busy = false, backgroundAllowed = false)
+        assertEquals("Could not set up", copy.title)
+        assertEquals(true, copy.showTryNow)
+        assertEquals(warning, copy.backgroundWarning)
+        assertEquals(true, copy.showAllowBackground)
+    }
+
+    @Test fun backgroundWarningAndButtonHiddenWhenAllowed() {
+        for (outcome in listOf(SetupOutcome.Ready, SetupOutcome.Failed("boom"), null)) {
+            val copy = statusCopy(outcome, busy = false, backgroundAllowed = true)
+            assertEquals(null, copy.backgroundWarning)
+            assertEquals(false, copy.showAllowBackground)
+        }
+    }
+
     @Test fun pairingSectionHiddenWhenReadyEvenIfPairingWasInProgress() =
         assertEquals(false, showPairingSection(SetupOutcome.Ready, true))
 

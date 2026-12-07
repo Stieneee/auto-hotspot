@@ -186,7 +186,7 @@ private fun ActivityRow(e: ActivityEvent) {
  */
 @Composable
 private fun StatusSection(ui: UiState, vm: MainViewModel, ctx: Context) {
-    val copy = statusCopy(ui.setup, ui.busy)
+    val copy = statusCopy(ui.setup, ui.busy, ui.backgroundAllowed)
     if (ui.setup == null) {
         Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -199,6 +199,11 @@ private fun StatusSection(ui: UiState, vm: MainViewModel, ctx: Context) {
     (ui.setup as? SetupOutcome.Failed)?.let { Text(it.msg, style = MaterialTheme.typography.bodySmall) }
     if (copy.showTryNow) {
         OutlinedButton(onClick = vm::refresh, enabled = !ui.busy) { Text("Try now") }
+    }
+    copy.backgroundWarning?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    if (copy.showAllowBackground) {
+        // The card re-reads the exemption when the app resumes after Android's dialog.
+        Button(onClick = { openBatteryOptimisationRequest(ctx) }) { Text(StatusCopy.ALLOW_BACKGROUND) }
     }
 
     // Show the notification pairing flow whenever the device needs pairing, or the user has an

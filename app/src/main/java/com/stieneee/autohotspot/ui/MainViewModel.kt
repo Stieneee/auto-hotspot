@@ -11,6 +11,7 @@ import com.stieneee.autohotspot.data.DataStoreSettingsRepository
 import com.stieneee.autohotspot.privilege.PairingNotification
 import com.stieneee.autohotspot.privilege.SetupCoordinator
 import com.stieneee.autohotspot.privilege.SetupOutcome
+import com.stieneee.autohotspot.privilege.SystemDebugSwitches
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -36,11 +37,14 @@ data class UiState(
     val busy: Boolean = false,
     val pairing: PairingUi = PairingUi.Idle,
     val message: String? = null,
+    /** The app is on the battery-optimisation allowlist; false shows a warning on the card. */
+    val backgroundAllowed: Boolean = true,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = DataStoreSettingsRepository(app)
     private val coordinator = SetupCoordinator.create(app)
+    private val switches = SystemDebugSwitches(app)
     private var refreshing = false
 
     private val extra = MutableStateFlow(UiState())
@@ -64,6 +68,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * connection, so it only ever runs from this coroutine.
      */
     fun refresh() {
+        // Read even while a refresh runs, so returning from Android's dialog updates the card.
+        readBackgroundAllowed()
         if (refreshing) return
         refreshing = true
         extra.update { it.copy(busy = true) }
@@ -85,9 +91,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Log.w("MainViewModel", "Set-up check failed", e)
             } finally {
                 refreshing = false
+                // Set-up may have just obtained the exemption.
+                readBackgroundAllowed()
                 extra.update { it.copy(busy = false) }
             }
         }
+    }
+
+    private fun readBackgroundAllowed() {
+        val allowed = runCatching { switches.backgroundAllowed() }.getOrDefault(true)
+        extra.update { it.copy(backgroundAllowed = allowed) }
     }
 
     /** Re-check set-up when the app returns to the foreground, e.g. after pairing from the shade. */
