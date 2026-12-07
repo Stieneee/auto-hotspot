@@ -93,13 +93,18 @@ class PrivilegedSession(
         if (!switches.hasPermission()) return SessionResult.NeedsPairing
         val initial = store.current()
         if (!ReadinessPolicy.isPrimed(initial, switches.bootCount())) return SessionResult.NotPrimed
+        // A stale in-progress record means an earlier session of ours switched it on and died, so
+        // an open port is ours to switch off; the port is then not probed at all.
+        val portFoundOpen = initial.sessionInProgress || adb.portOpen()
+        // A blocked app reads the owner's listening adbd as closed. Claiming it would switch the
+        // owner's debugging off in clean-up, so a block found here touches nothing at all. (With a
+        // stale record the session goes on as owned: its off-write is a local settings write.)
+        if (!portFoundOpen && loopbackBlocked()) return SessionResult.Failed(BLOCKED)
         var owned = false
         val launched = AtomicBoolean(false)
         var job: Deferred<JobResult<T>>? = null
         try {
-            // A stale in-progress record means an earlier session of ours switched it on and
-            // died, so an open port is ours to switch off.
-            owned = initial.sessionInProgress || !adb.portOpen()
+            owned = initial.sessionInProgress || !portFoundOpen
             if (owned) {
                 store.update { it.copy(sessionInProgress = true) }
                 // Before the on-write: if the process dies from here on, the guard's work recovers.
@@ -124,13 +129,11 @@ class PrivilegedSession(
     /** Persists what the session learned and returns the caller's result. */
     private suspend fun <T> record(initial: PrivilegeState, outcome: JobResult<T>): SessionResult<T> {
         val couldNotConnect = !outcome.gotPort || outcome.result == SessionResult.Failed(ADB_UNREACHABLE)
-        // Without the battery-optimisation exemption Android blocks the app's loopback connects in
-        // the background, so a missed port or failed connect says nothing about adbd or set-up: it
-        // is reported as blocked, counts no miss and never un-primes. The check is made only after
-        // a failed connect; if it cannot be made, the ordinary rules apply.
-        if (couldNotConnect && !runCatching { switches.backgroundAllowed() }.getOrDefault(true)) {
-            return SessionResult.Failed(BLOCKED)
-        }
+        // A block that began during the session: a missed port or failed connect then says nothing
+        // about adbd or set-up, so it is reported as blocked, counts no miss and never un-primes.
+        // Decided by re-probing the loopback, not by the exemption flag (which does not mean
+        // blocked right now); if it cannot tell, the ordinary rules apply.
+        if (couldNotConnect && loopbackBlocked()) return SessionResult.Failed(BLOCKED)
         if (!outcome.gotPort) {
             // A slow adbd start can miss the budget once; only a second miss in a row un-primes.
             val unprime = initial.portMisses + 1 >= PORT_MISSES_TO_UNPRIME
@@ -174,6 +177,15 @@ class PrivilegedSession(
         } catch (e: Exception) {
             return JobResult(SessionResult.Failed(e.message ?: e.toString()))
         }
+    }
+
+    /** False when the probe itself fails: it cannot tell, so the ordinary rules apply. */
+    private suspend fun loopbackBlocked(): Boolean = try {
+        adb.loopbackBlocked()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
     }
 
     /** Crash recovery. Returns true when it had to switch USB debugging off. */

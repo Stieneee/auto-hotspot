@@ -161,10 +161,40 @@ class PrivilegedSessionTest {
         assertFalse(store.state.sessionInProgress)
     }
 
+    @Test fun blockedWithOwnersDebuggingOnWritesNothing() = runTest {
+        // The owner's adbd is listening, but a blocked app reads the port as closed.
+        adb.open = false
+        adb.blocked = true
+        assertEquals(SessionResult.Failed("blocked by battery optimisation"), session().run { 1 })
+        assertTrue(switches.usbWrites.isEmpty())
+        assertTrue(store.history.isEmpty())
+        assertFalse(guard.armed)
+        assertTrue(guard.calls.isEmpty())
+    }
+
+    @Test fun blockedButStaleRecordStillSwitchesOff() = runTest {
+        store.state = primed.copy(sessionInProgress = true)
+        adb.open = false
+        adb.blocked = true
+        adb.opensAfterEnable = false
+        assertEquals(SessionResult.Failed(PrivilegedSession.BLOCKED), session().run { 1 })
+        assertEquals(false, switches.usbWrites.last())
+        assertFalse(store.state.sessionInProgress)
+        assertEquals(1, store.state.primedBootCount)
+    }
+
+    @Test fun closedPortNotBlockedStillOwnsAndSwitchesOnAndOff() = runTest {
+        adb.open = false
+        adb.blocked = false
+        assertEquals(SessionResult.Done(1), session().run { 1 })
+        assertEquals(listOf(true, false), switches.usbWrites)
+        assertFalse(store.state.sessionInProgress)
+    }
+
     @Test fun blockedPortIsReportedAsBlockedAndNeverUnprimes() = runTest {
         // One earlier miss: a second ordinary miss would un-prime.
         store.state = primed.copy(portMisses = 1)
-        switches.background = false
+        adb.blocked = true
         adb.opensAfterEnable = false
         repeat(2) {
             assertEquals(SessionResult.Failed(PrivilegedSession.BLOCKED), session().run { 1 })
@@ -172,7 +202,19 @@ class PrivilegedSessionTest {
         assertEquals("blocked by battery optimisation", PrivilegedSession.BLOCKED)
         assertEquals(1, store.state.primedBootCount)
         assertEquals(1, store.state.portMisses)
-        assertEquals(listOf(true, false, true, false), switches.usbWrites)
+        assertTrue(switches.usbWrites.isEmpty())
+        assertTrue(store.history.isEmpty())
+    }
+
+    @Test fun portMissThatTurnsOutBlockedCountsNoMissAndStillSwitchesOff() = runTest {
+        // Not blocked at the start, so the closed port is ours; the block begins mid-session.
+        store.state = primed.copy(portMisses = 1)
+        adb.opensAfterEnable = false
+        adb.onAwaitOpen = { adb.blocked = true }
+        assertEquals(SessionResult.Failed(PrivilegedSession.BLOCKED), session().run { 1 })
+        assertEquals(1, store.state.primedBootCount)
+        assertEquals(1, store.state.portMisses)
+        assertEquals(listOf(true, false), switches.usbWrites)
         assertFalse(store.state.sessionInProgress)
     }
 
@@ -186,18 +228,29 @@ class PrivilegedSessionTest {
         assertEquals(listOf(true, false, true, false), switches.usbWrites)
     }
 
-    @Test fun launchThatCannotConnectWhileNotExemptIsReportedAsBlocked() = runTest {
-        store.state = primed.copy(portMisses = 1)
+    @Test fun portMissWhileNotExemptButNotBlockedStillCountsAndUnprimes() = runTest {
         switches.background = false
+        adb.blocked = false
+        adb.opensAfterEnable = false
+        assertEquals(SessionResult.Failed(PrivilegedSession.PORT_DID_NOT_OPEN), session().run { 1 })
+        assertEquals(1, store.state.portMisses)
+        assertEquals(SessionResult.NotPrimed, session().run { 1 })
+        assertNull(store.state.primedBootCount)
+    }
+
+    @Test fun launchThatCannotConnectBecauseOfABlockIsReportedAsBlocked() = runTest {
+        store.state = primed.copy(portMisses = 1)
         adb.launch = LaunchResult.Failed("failed to connect to /127.0.0.1 (port 5555)")
+        adb.onLaunch = { adb.blocked = true }
         assertEquals(SessionResult.Failed(PrivilegedSession.BLOCKED), session().run { 1 })
         assertEquals(1, store.state.primedBootCount)
         assertEquals(1, store.state.portMisses)
         assertEquals(listOf(true, false), switches.usbWrites)
     }
 
-    @Test fun launchThatCannotConnectWhenExemptIsStillUnreachable() = runTest {
-        switches.background = true
+    @Test fun launchThatCannotConnectWhileNotExemptButNotBlockedIsUnreachable() = runTest {
+        switches.background = false
+        adb.blocked = false
         adb.launch = LaunchResult.Failed("failed to connect to /127.0.0.1 (port 5555)")
         assertEquals(SessionResult.Failed(PrivilegedSession.ADB_UNREACHABLE), session().run { 1 })
     }

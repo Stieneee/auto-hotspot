@@ -6,7 +6,9 @@ import io.github.muntashirakon.adb.AdbPairingRequiredException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.TimeUnit
 
@@ -19,6 +21,12 @@ sealed interface LaunchResult {
 interface LocalAdb {
     /** 127.0.0.1:5555 accepts a connection (300 ms connect timeout). */
     suspend fun portOpen(): Boolean
+    /**
+     * True when the app's own loopback connections are blocked (Android's background network
+     * restrictions): a connect to a server socket of the app's own on 127.0.0.1 fails. False when
+     * they work, or when it cannot tell.
+     */
+    suspend fun loopbackBlocked(): Boolean
     /** Polls every 100 ms until the port is in the wanted state or the budget runs out. */
     suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean
     suspend fun connectAndLaunchHelper(): LaunchResult
@@ -63,6 +71,26 @@ class LibadbLocalAdb(context: Context) : LocalAdb {
             Socket().use { it.connect(InetSocketAddress(HOST, LocalAdb.ADB_PORT), 300) }
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * A self-test needing no knowledge of error codes: listen on 127.0.0.1 in this process and
+     * connect to it. If even that fails, the app's loopback connects are being blocked.
+     */
+    override suspend fun loopbackBlocked(): Boolean = withContext(Dispatchers.IO) {
+        val server = try {
+            ServerSocket(0, 1, InetAddress.getByName(HOST))
+        } catch (_: Exception) {
+            return@withContext false // Cannot tell; callers fall back to their ordinary rules.
+        }
+        server.use { s ->
+            try {
+                Socket().use { it.connect(InetSocketAddress(s.inetAddress, s.localPort), SELF_TEST_TIMEOUT_MS) }
+                false
+            } catch (_: Exception) {
+                true
+            }
+        }
     }
 
     override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean {
@@ -112,5 +140,6 @@ class LibadbLocalAdb(context: Context) : LocalAdb {
     private companion object {
         const val HOST = "127.0.0.1"
         const val POLL_MS = 100L
+        const val SELF_TEST_TIMEOUT_MS = 500
     }
 }

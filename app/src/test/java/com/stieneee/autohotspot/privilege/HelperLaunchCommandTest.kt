@@ -20,6 +20,9 @@ class HelperLaunchCommandTest {
         assertTrue("allowlist must come before app_process", allow < cmd.indexOf("app_process"))
     }
 
+    @Test fun allowlistIsSeparatedSoItsFailureNeverStopsTheLaunch() =
+        assertTrue(cmd.startsWith("${backgroundAllowlistCommand(pkg)} >/dev/null 2>&1; "))
+
     @Test fun isOneShellCommandLine() {
         assertFalse(cmd.contains('\n'))
         assertFalse(cmd.contains('\r'))

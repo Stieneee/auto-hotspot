@@ -76,9 +76,16 @@ internal class FakeAdb : LocalAdb {
     var stopHelperThrows = false
     val awaitOpenCalls = mutableListOf<Long>()
     val awaitClosedCalls = mutableListOf<Pair<Boolean, Long>>()
+    /** True models Android's background network block: the app's own loopback connects fail. */
+    var blocked = false
+    var blockedChecks = 0
+    /** Runs when a test's session waits for the port to open, e.g. to start a block mid-session. */
+    var onAwaitOpen: () -> Unit = {}
     override suspend fun portOpen() = open
+    override suspend fun loopbackBlocked(): Boolean { blockedChecks++; return blocked }
     override suspend fun awaitPort(open: Boolean, budgetMs: Long): Boolean {
         if (open) {
+            onAwaitOpen()
             awaitOpenCalls += budgetMs
             if (opensAfterEnable) this.open = true
         } else {

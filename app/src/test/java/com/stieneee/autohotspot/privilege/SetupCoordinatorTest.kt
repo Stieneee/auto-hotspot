@@ -419,13 +419,24 @@ class SetupCoordinatorTest {
         assertEquals(2, logs.count { it == "Set-up failed: could not reach adb" })
     }
 
-    @Test fun unreachableWhileNotExemptLogsBlocked() = runTest {
+    @Test fun unreachableWhileBlockedLogsBlocked() = runTest {
         switches.background = false
+        localAdb.blocked = true
         adb.tls = TlsResult.Unreachable("failed to connect to /127.0.0.1 (port 37000)")
         assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
         assertTrue("Set-up failed: blocked by battery optimisation" in logs)
         assertTrue(logs.none { it == "Set-up failed: could not reach adb" })
         assertEquals(listOf(true, false), switches.wirelessWrites)
+    }
+
+    @Test fun unreachableWhileNotBlockedLogsCouldNotReachAdb() = runTest {
+        // Not exempt, but the loopback works: the flag is not what decides.
+        switches.background = false
+        localAdb.blocked = false
+        adb.tls = TlsResult.Unreachable("failed to connect to /127.0.0.1 (port 37000)")
+        assertTrue(coordinator().ensureReady(false) is SetupOutcome.Failed)
+        assertTrue("Set-up failed: could not reach adb" in logs)
+        assertTrue(logs.none { "battery" in it })
     }
 
     @Test fun unattendedKnownNetworkPrimesAndRestoresWirelessOff() = runTest {
