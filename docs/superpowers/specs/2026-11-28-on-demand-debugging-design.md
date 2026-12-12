@@ -430,7 +430,9 @@ Pixel 7a, Android 17. Automated: 244 unit tests pass at `7154d48`.
 | – | Late "Allow" on Android's network dialog | **Not run** |
 | – | Two triggers within a few seconds | **Not run** on the phone (covered by unit tests); the second trigger type does not fire at all, see Known issues |
 | – | A week of daily use (build `7154d48`) | **One outage.** Normal on the days the log covers, except 16 hours from a late-evening off-timer to the next afternoon in which three car connects did not switch the hotspot on and the hotspot could not be switched off. Cause and fix: "Background network restrictions" below. The first switch after an overnight idle worked (2.6 s) on the one morning the log shows |
-| – | Loopback reachable from the background with the exemption | **Pass** in forced deep idle, unplugged, as the app's uid. Not yet observed over days of real use with the fixed build |
+| – | Loopback reachable from the background with the exemption | **Pass** in forced deep idle, unplugged, as the app's uid |
+| – | A working week with the fixed build (`5029aa3`, exemption in place) | **Pass.** 12 car connects over five days: 12 switch-ons (2.9–5.4 s), 12 switch-offs, no failures of any kind, no blocked or missed-port lines. The first switch of every morning worked. The off-timer fired 3.0–5.3 minutes after a three-minute delay, once 7.4 |
+| 5b | Reboot on home Wi-Fi, unattended cycle | **Pass.** After a reboot the app logged the restart, started set-up one second later and finished in six seconds; Wireless debugging, which Android resets to off at boot, was off again afterwards |
 
 Also observed on the phone: the paired key is accepted on the plain TCP
 port with no dialog; the warmed-up helper answers its first request 1.3

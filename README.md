@@ -24,7 +24,7 @@ Crucially, it toggles the hotspot **you already configured in Settings** — sam
 - **Phone:** Google Pixel 7a, Android 17
 - **Car:** Tesla
 - **Result:** Get in → hotspot on → Tesla online. Get out → hotspot off. Verified end-to-end on real hardware.
-- **On-demand debugging model (below):** pairing, set-up, a reboot at home and real drives have been verified on this phone — hotspot on in 2–3 seconds at car connect, off after the delay, USB debugging off in between. A week of daily use then exposed a 16-hour outage caused by Android's background network restrictions; that is fixed (see "Battery optimisation" below) but the fix has not yet had its own week of use. Still to be run: a reboot away from home, and killing the app mid-switch. Full results are in [the design doc](docs/superpowers/specs/2026-11-28-on-demand-debugging-design.md#verification-results).
+- **On-demand debugging model (below):** pairing, set-up, a reboot at home and real drives have been verified on this phone — hotspot on in 2–3 seconds at car connect, off after the delay, USB debugging off in between. A week of daily use exposed a 16-hour outage caused by Android's background network restrictions; with that fixed (see "Battery optimisation" below) the following working week ran clean: 12 car connects, 12 switch-ons, 12 switch-offs, no failures, and a reboot recovered by itself in six seconds. Still to be run: a reboot away from home, and killing the app mid-switch. Full results are in [the design doc](docs/superpowers/specs/2026-11-28-on-demand-debugging-design.md#verification-results).
 
 Other phones/Android versions *should* work but haven't been tested — see [Contributing](#contributing).
 
