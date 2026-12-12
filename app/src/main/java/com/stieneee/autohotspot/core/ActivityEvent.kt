@@ -9,3 +9,10 @@ enum class ActivityEventType { TRIGGER, HOTSPOT, ARM, PAIRING, TIMER, SYSTEM }
  * short human-readable, single-line description.
  */
 data class ActivityEvent(val epochMillis: Long, val type: ActivityEventType, val message: String)
+
+/**
+ * The label shown in the activity list. Display only: [ActivityEventType.ARM] is persisted by
+ * name, so it keeps its name in storage and is shown as "setup".
+ */
+val ActivityEventType.label: String
+    get() = if (this == ActivityEventType.ARM) "setup" else name.lowercase()

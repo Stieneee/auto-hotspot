@@ -1,46 +1,59 @@
 package com.stieneee.autohotspot.trigger
 
-import android.app.Notification
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.stieneee.autohotspot.App
+import android.util.Log
 import com.stieneee.autohotspot.core.ActivityEventType
+import com.stieneee.autohotspot.core.PrivilegeState
+import com.stieneee.autohotspot.core.ReadinessPolicy
 import com.stieneee.autohotspot.data.ActivityLog
-import com.stieneee.autohotspot.ui.MainActivity
+import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
+import com.stieneee.autohotspot.privilege.SystemDebugSwitches
+import kotlinx.coroutines.runBlocking
 
 /**
- * After a reboot, wireless debugging is off, so there is nothing for the daemon to connect to — the
- * app cannot silently re-arm. This receiver only nudges the user with a notification whose tap
- * opens [MainActivity]; opening the app runs `autoArm()`, and the app deep-links the user to turn
- * Wireless debugging back on if needed. We deliberately do NOT attempt any ADB work here.
+ * After a reboot the per-boot set-up is gone. This receiver queues the background set-up for when a
+ * known (unmetered) Wi-Fi is available and notes a real boot in the activity log. No notification.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-
-        ActivityLog.log(context, ActivityEventType.SYSTEM, "Device rebooted — re-arm needed")
-
-        val open = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val pi = PendingIntent.getActivity(
-            context, 0, open,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val n = Notification.Builder(context, App.CHANNEL_ID)
-            .setContentTitle("Auto-Hotspot needs re-enabling")
-            .setContentText("Tap to turn Wireless debugging back on")
-            .setSmallIcon(com.stieneee.autohotspot.R.drawable.ic_stat_hotspot)
-            .setContentIntent(pi)
-            .setAutoCancel(true)
-            .build()
-        context.getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
+        val app = context.applicationContext
+        // Enqueue first: it needs no stored state, so nothing below can prevent it.
+        try {
+            SetupScheduler.runWhenOnWifi(app)
+        } catch (e: Exception) {
+            Log.w("BootReceiver", "Could not queue set-up after boot", e)
+        }
+        val pending = goAsync()
+        Thread {
+            try {
+                runBlocking {
+                    val store = DataStorePrivilegeStateStore(app)
+                    recordBootIfReal(
+                        current = { store.current() },
+                        bootCount = { SystemDebugSwitches(app).bootCount() },
+                        save = { count -> store.update { it.copy(lastSeenBootCount = count) } },
+                        log = { ActivityLog.log(app, ActivityEventType.SYSTEM, it) },
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w("BootReceiver", "Could not record the boot", e)
+            } finally { pending.finish() }
+        }.start()
     }
+}
 
-    private companion object {
-        // Distinct from NotificationFallback's id (42) so the two prompts don't clobber each other.
-        const val NOTIF_ID = 43
-    }
+/** Logs and remembers a real boot; a re-delivered boot broadcast does neither. */
+internal suspend fun recordBootIfReal(
+    current: suspend () -> PrivilegeState,
+    bootCount: () -> Int,
+    save: suspend (Int) -> Unit,
+    log: (String) -> Unit,
+) {
+    val count = bootCount()
+    if (!ReadinessPolicy.isRealBoot(current(), count)) return
+    log("Device restarted — setting up again on known Wi-Fi")
+    save(count)
 }

@@ -6,6 +6,8 @@ Auto-Hotspot turns your Android phone's Wi-Fi hotspot **on automatically** the m
 
 No root. No second app. No password fiddling. You set your hotspot up once, and this quietly flips it on and off for you forever.
 
+> 🔐 **It does this by borrowing Android's debugging privileges**, which has security costs you should understand first: [what this app does to your phone](#-security-what-this-app-does-to-your-phone).
+
 > 💸 **The pitch:** Tesla Premium Connectivity is ~$9.99/month (~$120/year). Your phone's hotspot is $0/month. This app is the little robot that connects the two so you stop paying for something you already own.
 
 ## What it actually does
@@ -21,9 +23,10 @@ Crucially, it toggles the hotspot **you already configured in Settings** — sam
 
 ## Tested and working ✅
 
-- **Phone:** Google Pixel 7a, Android 16
+- **Phone:** Google Pixel 7a, Android 17
 - **Car:** Tesla
 - **Result:** Get in → hotspot on → Tesla online. Get out → hotspot off. Verified end-to-end on real hardware.
+- **On-demand debugging model (below):** pairing, set-up, a reboot at home and real drives have been verified on this phone — hotspot on in 2–3 seconds at car connect, off after the delay, USB debugging off in between. A week of daily use exposed a 16-hour outage caused by Android's background network restrictions; with that fixed (see "Battery optimisation" below) the following working week ran clean: 12 car connects, 12 switch-ons, 12 switch-offs, no failures, and a reboot recovered by itself in six seconds. Still to be run: a reboot away from home, and killing the app mid-switch. Full results are in [the design doc](docs/superpowers/specs/2026-11-28-on-demand-debugging-design.md#verification-results).
 
 Other phones/Android versions *should* work but haven't been tested — see [Contributing](#contributing).
 
@@ -40,18 +43,73 @@ Before you build anything, check whether your phone already handles it. If it do
 
 Toggling the hotspot needs a privilege normal apps aren't allowed to have. On a **rooted** phone this is easy; this app is for the other 99% of us. Instead it borrows the Android **shell** user's privileges the same way [Shizuku](https://shizuku.rikka.app/) does — but self-contained, with no second app to install:
 
-1. **One-time pairing** — you turn on Wireless debugging and type a 6-digit code **into a notification** (a deliberate trick: the pairing dialog dies the instant you leave it, and the notification shade doesn't count as leaving). After this, your key is stored and you never pair again.
-2. **Arming** — the app launches a tiny background helper (a "daemon") running as the shell user. It survives on its own and talks to the app over a local, token-authenticated loopback connection.
-3. **Toggling** — the helper flips your saved hotspot via Android's tethering framework. This part works even with Wi-Fi and Wireless debugging **off** — perfect for when you're out driving.
+1. **One-time pairing** — you turn on Wireless debugging and type a 6-digit code **into a notification** (a deliberate trick: the pairing dialog dies the instant you leave it, and the notification shade doesn't count as leaving). After this, your key is stored, and the app keeps the pairing fresh automatically. You only need to pair again if the phone reboots and then stays away from known Wi-Fi for several days (up to about a week), or if you revoke USB debugging authorisations in Developer options.
+2. **Set-up** — right after pairing, and again after each reboot, the app sets itself up while you are on your home Wi-Fi. It briefly switches Wireless debugging on, uses it to get things ready, and switches it off again. Android shows a one-time "Allow wireless debugging on this network?" dialog for each home access point; after you accept it, later set-ups need no interaction.
+3. **Toggling** — when your car connects, the app switches **USB debugging** on for a few seconds, uses it to flip your saved hotspot through Android's tethering framework, and switches USB debugging off again. This works with Wi-Fi off and while you are out driving. **Developer options stays enabled** the whole time; the app only changes the USB debugging switch inside it, and only for those few seconds per hotspot switch.
 
-The only recurring chore: after a **reboot**, flip Wireless debugging on for a few seconds so the app can re-launch its helper (it re-arms automatically — no re-pairing). The app nudges you with a notification and a one-tap shortcut. Between reboots, leave it off and forget it exists.
+If the phone reboots while you are away from home, the app can't set itself up (in the background it only tries on a known home Wi-Fi; opening the app tries on whatever Wi-Fi the phone is on, and may raise Android's "Allow wireless debugging on this network?" dialog there). Until the phone is back on home Wi-Fi, a trigger shows a notification with a manual hotspot switch instead. Once you are home, the app sets itself up again on its own — no re-pairing, unless the phone stayed away from known Wi-Fi for several days (up to about a week).
+
+## 🔐 Security: what this app does to your phone
+
+Read this before installing. The app works by borrowing the privileges of Android's debugging tools, and that has real costs. Nothing here is hidden behind the scenes — this is the whole list.
+
+**In one paragraph:** the app holds a debugging key for your own phone. A few seconds at a time it switches USB debugging on, uses that key to run a small helper as Android's `shell` user, flips the hotspot, and switches USB debugging off again. While debugging is on, the phone's debugging port is reachable on the networks the phone is connected to, protected by Android's key check. Nothing leaves the phone, and there is no root.
+
+### What changes on your phone
+
+| What | When | Why |
+|---|---|---|
+| **Developer options enabled** | Always | USB and Wireless debugging live there |
+| **A debugging (adb) key authorised for this app** | From pairing until you revoke it | Lets the app talk to the phone's debugging service. The private key is stored in the app's private storage |
+| **`WRITE_SECURE_SETTINGS` granted to the app** | From pairing; the app grants it to itself over adb | Lets it switch USB debugging and Wireless debugging on and off. It writes only those two settings |
+| **USB debugging on** | 2–5 seconds per hotspot switch | The debugging service only runs while it is on |
+| **Wireless debugging on** | A few seconds after pairing and after each reboot, on a Wi-Fi network where set-up has worked before | Needed once per boot to put the debugging service into the mode the app uses |
+| **Debugging service in "TCP mode" on port 5555** | From set-up until the next reboot | The only way to reach it without Wi-Fi, e.g. in the car |
+| **A helper process running as `shell`** | For the seconds of one switch, then it exits | Android only lets the shell user toggle the hotspot |
+| **Exempt from battery optimisation** | From set-up | Android otherwise blocks an idle app's connections, including to the phone itself |
+
+### What you are exposed to
+
+- **The debugging port is open to the network while debugging is on.** Android does not let an app restrict that port to the phone itself (tested on Android 17). So port 5555 is reachable on whatever networks the phone is on — Wi-Fi, mobile data, and devices connected to your hotspot — during the few seconds of each switch, **and for as long as you have USB or Wireless debugging switched on yourself**, until the next reboot. It only accepts keys that have been authorised on the phone. **Do not leave debugging on while connected to networks you do not control.**
+- **You are relying on Android's debugging key check.** It is the same protection Wireless debugging has when you use it normally. A flaw in it would be exposed during those windows.
+- **The app can do anything `adb shell` can do.** It only ever runs its own helper, a permission grant, the battery-optimisation exemption and the mode switch — but the capability is broad, so only install a build you trust (ideally one you built yourself).
+- **Other apps on the phone** can reach the debugging port during a switch (the key check applies to them too). They can also occupy the app's local ports to make a switch fail; that cannot give them control of the hotspot, because the helper's password is new for every launch.
+- **The debugging key is part of the app's data.** Android's device backup and phone-to-phone transfer may include it. Excluding it is a planned hardening.
+- **Policy and compliance tools** that watch for USB debugging can see it switch on briefly at each hotspot switch. Do not use this on a phone whose work policy forbids USB debugging.
+- **This depends on behaviour Google may change.** A future Android could block on-device debugging connections, which would stop the app working.
+
+### What the app does to limit this
+
+- **Debugging is never left on.** Before switching USB or Wireless debugging on, the app records that it owes a switch-off, and a background job is scheduled as a backstop. If the app crashes or is killed mid-switch, the next run — or that job, about two minutes later — switches it off. (Android can delay that job on an idle phone, and a force-stop cancels it until the app is next opened.)
+- **It leaves your own debugging alone.** If debugging is already on when a switch happens, the app uses it and does not switch it off afterwards.
+- **Every step has a deadline** (30 seconds for a switch, two minutes for set-up), after which clean-up runs regardless.
+- **Unattended set-up only happens on Wi-Fi networks where it has worked before.** That is a convenience filter, not a security boundary: a network can imitate another. What actually protects you there is Android's own per-access-point "Allow wireless debugging on this network?" approval and the key check.
+- **Nothing leaves the phone.** The app has the internet permission because the debugging service is reached over the phone's local network stack; it contains no code that contacts any server, and has no analytics or accounts.
+- **The helper** listens only on the phone's local address, requires a password that changes at every launch, and exits when the switch is done.
+
+### Battery optimisation
+
+Android blocks an idle app's network connections — including connections to the phone itself, which is how this app reaches the debugging service. So the app exempts itself from battery optimisation during set-up. Without that exemption only the first few seconds after a Bluetooth connect work, and the off-delay and self-recovery fail. If the exemption is ever missing, the status card says so and offers an **Allow background use** button; you can also check it under Settings ▸ Apps ▸ Auto-Hotspot ▸ Battery.
+
+### Undoing it
+
+1. Uninstall the app (this deletes its key, its permission and the battery exemption).
+2. Developer options ▸ **Revoke USB debugging authorisations** (removes the app's key from the phone; you will have to re-approve your own computers).
+3. Reboot (clears the debugging service's TCP mode).
+4. Optionally switch Developer options off.
+
+## Known issues
+
+- **The wireless-charger trigger does not work yet.** Android no longer delivers charger events to an app that is not running, so only the Bluetooth trigger fires. Use the car's Bluetooth for now.
+- **The off-delay can run a few minutes long** on an idle phone, because Android defers background timers.
+- **Android 17 shows a "16 KB page size" compatibility dialog** for debug builds. It is harmless; tap "Don't Show Again".
 
 ## Setup
 
 1. Configure your phone's hotspot normally (SSID + password) in Android Settings, and pair your Tesla to it once.
 2. Install the app (build it yourself for now — see below).
 3. Open it, follow the on-screen steps to turn on **Wireless debugging** and **Pair device with pairing code** — type the code into the Auto-Hotspot **notification**, keeping the pairing dialog open.
-4. It arms itself and says **"Ready."** Turn Wireless debugging back off.
+4. The app sets itself up and says **"Ready — hotspot control active."** It switches Wireless debugging off again by itself. If Android asks "Allow wireless debugging on this network?", accept it for your home Wi-Fi.
 5. Pick your car's Bluetooth device and/or enable the wireless-charger trigger, set your off-delay, and you're done.
 
 ### Building

@@ -5,10 +5,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.stieneee.autohotspot.core.ActivityEventType
+import com.stieneee.autohotspot.core.owingWirelessOffAfterPairing
 import com.stieneee.autohotspot.data.ActivityLog
+import com.stieneee.autohotspot.data.DataStorePrivilegeStateStore
 import com.stieneee.autohotspot.privilege.AdbManager
-import com.stieneee.autohotspot.privilege.ArmCoordinator
-import com.stieneee.autohotspot.privilege.ArmState
 import com.stieneee.autohotspot.privilege.PairingDiscovery
 import com.stieneee.autohotspot.privilege.PairingNotification
 import kotlinx.coroutines.runBlocking
@@ -75,23 +75,19 @@ class PairingReplyReceiver : BroadcastReceiver() {
                         return@runBlocking
                     }
 
-                    // Pairing succeeded — the hard part. Arming is best-effort from here.
-                    ActivityLog.log(appContext, ActivityEventType.PAIRING, "Paired successfully")
-                    PairingNotification.update(appContext, "Paired ✓ — arming…")
-                    val st = ArmCoordinator(appContext).ensureArmed(connectTimeoutMs = 8000)
-                    if (st is ArmState.Armed) {
-                        PairingNotification.update(
-                            appContext,
-                            "Auto-Hotspot ready ✓",
-                            ongoing = false,
-                        )
-                    } else {
-                        PairingNotification.update(
-                            appContext,
-                            "Paired ✓. Open the app to finish arming.",
-                            ongoing = false,
-                        )
+                    // Pairing succeeded. Set-up can take minutes (lock wait, dialog wait, adb), far
+                    // beyond this broadcast window, so hand it to background work; the worker
+                    // updates this notification with the final result.
+                    // The owner's Wireless debugging is on for pairing and the app has promised to
+                    // switch it off. Record that before handing over, so every later run (crash
+                    // recovery, the periodic check, an already-primed set-up) honours it.
+                    DataStorePrivilegeStateStore(appContext).update {
+                        it.owingWirelessOffAfterPairing(System.currentTimeMillis())
                     }
+                    SetupScheduler.recoveryGuard(appContext, SetupScheduler.WIRELESS_RECOVERY).arm()
+                    ActivityLog.log(appContext, ActivityEventType.PAIRING, "Paired successfully")
+                    PairingNotification.update(appContext, "Paired ✓ — setting up…")
+                    SetupScheduler.runAfterPairing(appContext)
                 }
             } catch (t: Throwable) {
                 // No exception must escape onReceive/goAsync; surface it on the notification.

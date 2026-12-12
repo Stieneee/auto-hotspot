@@ -7,21 +7,17 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import com.stieneee.autohotspot.App
+import com.stieneee.autohotspot.ui.MainActivity
 
 object NotificationFallback {
     private const val NOTIF_ID = 42
+    /** Its own slot, so a later trigger prompt cannot replace the Wireless-debugging warning. */
+    private const val WIRELESS_NOTIF_ID = 43
 
-    /**
-     * Nudge the user with the action that actually unblocks automation, chosen by [prompt].
-     *
-     * [armState] is the outcome of the re-arm attempt made during the failed trigger, or null if no
-     * re-arm ran. It decides both the wording and where tapping goes — a lost wireless-debugging
-     * switch is fixed in Developer options, not in tethering settings.
-     */
-    fun postEnablePrompt(context: Context, armState: ArmState? = null) {
-        val prompt = FallbackPrompt.forArmState(armState)
+    /** Nudge the user with the action that actually unblocks automation, chosen by [prompt]. */
+    fun postEnablePrompt(context: Context, prompt: FallbackPrompt) {
         val pi = PendingIntent.getActivity(
-            context, prompt.ordinal, destinationFor(prompt),
+            context, prompt.ordinal, destinationFor(context, prompt),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(context, App.CHANNEL_ID)
             .setContentTitle(prompt.title)
@@ -31,19 +27,23 @@ object NotificationFallback {
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
+        context.getSystemService(NotificationManager::class.java).notify(idFor(prompt), n)
     }
 
-    /**
-     * Where tapping the notification lands. Wireless debugging (and its pairing dialog) live under
-     * Developer options; there is no stable public action for the sub-screen itself, matching the
-     * reasoning in [com.stieneee.autohotspot.ui.openDeveloperOptions].
-     */
-    private fun destinationFor(prompt: FallbackPrompt): Intent = when (prompt) {
-        FallbackPrompt.ENABLE_HOTSPOT ->
+    /** Removes [prompt]'s notification if it is showing. */
+    fun cancel(context: Context, prompt: FallbackPrompt) {
+        context.getSystemService(NotificationManager::class.java).cancel(idFor(prompt))
+    }
+
+    private fun idFor(prompt: FallbackPrompt): Int =
+        if (prompt == FallbackPrompt.WIRELESS_LEFT_ON) WIRELESS_NOTIF_ID else NOTIF_ID
+
+    /** Where tapping the notification lands. */
+    private fun destinationFor(context: Context, prompt: FallbackPrompt): Intent = when (prompt) {
+        FallbackPrompt.ENABLE_HOTSPOT, FallbackPrompt.RESTARTED ->
             Intent(Intent.ACTION_MAIN).setClassName(
                 "com.android.settings", "com.android.settings.TetherSettings")
-        FallbackPrompt.WIRELESS_DEBUGGING, FallbackPrompt.PAIRING ->
-            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        FallbackPrompt.PAIRING -> Intent(context, MainActivity::class.java)
+        FallbackPrompt.WIRELESS_LEFT_ON -> Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
     }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }

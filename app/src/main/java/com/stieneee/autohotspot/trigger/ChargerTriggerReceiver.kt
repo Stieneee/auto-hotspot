@@ -3,10 +3,11 @@ package com.stieneee.autohotspot.trigger
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import android.os.BatteryManager
 import com.stieneee.autohotspot.core.*
 import com.stieneee.autohotspot.data.DataStoreSettingsRepository
-import com.stieneee.autohotspot.privilege.HotspotDaemonClient
+import com.stieneee.autohotspot.privilege.PrivilegedSession
 import kotlinx.coroutines.runBlocking
 
 class ChargerTriggerReceiver : BroadcastReceiver() {
@@ -33,10 +34,13 @@ class ChargerTriggerReceiver : BroadcastReceiver() {
                     } else true
                     if (fire) {
                         TriggerDispatcher(context.applicationContext, repo,
-                            HotspotDaemonClient(context.applicationContext))
+                            PrivilegedSession.create(context.applicationContext))
                             .onEvent(TriggerEvent(TriggerSource.CHARGER, connected))
                     }
                 }
+            } catch (e: Exception) {
+                // A storage or WorkManager error must not crash the process (plain thread).
+                Log.w("ChargerTrigger", "Trigger handling failed", e)
             } finally { pending.finish() }
         }.start()
     }

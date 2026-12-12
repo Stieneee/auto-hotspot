@@ -41,6 +41,10 @@ public final class DaemonMain {
             expectedToken = args[0].trim();
         }
 
+        // Build the slow system context before binding: the launcher waits for the socket to
+        // answer, so a slow build is absorbed there, not inside the first request's timeout.
+        systemContext();
+
         // Bind to 127.0.0.1 ONLY (never 0.0.0.0) so the daemon is unreachable off-device.
         // Loopback is independent of Wi-Fi, so this works with Wi-Fi off.
         ServerSocket server = new ServerSocket();
@@ -74,6 +78,7 @@ public final class DaemonMain {
         InputStream rawIn = client.getInputStream();
         OutputStream out = client.getOutputStream();
         String response;
+        boolean exitAfterReply = false;
         try {
             // Request line: <token>\t<command>. The command may itself contain tabs
             // (e.g. START\tssid\t...), so split only on the FIRST tab. Read with a hard byte
@@ -122,6 +127,10 @@ public final class DaemonMain {
                         ? "ERR stop" : "OK";
             } else if (command.equals("STATUS")) {
                 response = savedStatus();
+            } else if (command.equals("EXIT")) {
+                // End of the app's session: reply first, then terminate (see below).
+                response = "OK";
+                exitAfterReply = true;
             } else {
                 response = "ERR unknown";
             }
@@ -130,6 +139,10 @@ public final class DaemonMain {
             response = "ERR " + firstLine(msg == null ? e.getClass().getSimpleName() : msg);
         }
         writeLine(out, response);
+        if (exitAfterReply) {
+            try { client.close(); } catch (Exception ignored) {}
+            System.exit(0);
+        }
     }
 
     // Write exactly one '\n'-terminated reply and flush.
@@ -204,26 +217,31 @@ public final class DaemonMain {
 
     private static final int TETHERING_WIFI = 0;
 
-    // Cached synthesized system Context. `systemContextTried` distinguishes
-    // "not attempted yet" from "attempted and failed (null)".
+    // Cached synthesized system Context. Only a success is cached: a failed attempt
+    // leaves this null ("not tried"), so the next request tries again instead of
+    // answering ERR_UNSUPPORTED for the whole life of the process.
     private static Object systemContext;
-    private static boolean systemContextTried;
+    // Kept once systemMain() has succeeded, so a retry does not call systemMain() again.
+    private static Object activityThread;
 
     private static synchronized Object systemContext() {
-        if (systemContextTried) {
+        if (systemContext != null) {
             return systemContext;
         }
-        systemContextTried = true;
         try {
             Class<?> looperCls = Class.forName("android.os.Looper");
             Object mainLooper = looperCls.getMethod("getMainLooper").invoke(null);
             if (mainLooper == null) {
                 looperCls.getMethod("prepareMainLooper").invoke(null);
             }
-            Class<?> atCls = Class.forName("android.app.ActivityThread");
-            Object at = atCls.getMethod("systemMain").invoke(null);
-            systemContext = at.getClass().getMethod("getSystemContext").invoke(at);
-            applyShellIdentity(systemContext);
+            if (activityThread == null) {
+                Class<?> atCls = Class.forName("android.app.ActivityThread");
+                activityThread = atCls.getMethod("systemMain").invoke(null);
+            }
+            Object at = activityThread;
+            Object ctx = at.getClass().getMethod("getSystemContext").invoke(at);
+            applyShellIdentity(ctx);
+            systemContext = ctx;
         } catch (Throwable t) {
             systemContext = null;
         }
@@ -330,10 +348,10 @@ public final class DaemonMain {
                     "startTethering", requestCls, Executor.class, cbCls);
             start.invoke(tm, request, executor, callback);
 
-            // Keep this below the client's socket read timeout (3000 ms) so a
-            // timeout reply is actually delivered (and the start-softap fallback
-            // can fire) instead of the client giving up first.
-            boolean signalled = latch.await(2500, TimeUnit.MILLISECONDS);
+            // A cold helper can take several seconds to start tethering. Keep this
+            // below the client's START_TIMEOUT_MS (10 s) so the timeout reply is
+            // delivered instead of the client giving up first.
+            boolean signalled = latch.await(8000, TimeUnit.MILLISECONDS);
             if (!signalled) {
                 return "ERR_UNSUPPORTED start timeout";
             }

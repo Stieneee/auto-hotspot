@@ -64,27 +64,6 @@ class DaemonLauncher(private val context: Context) {
     }
 
     /**
-     * Host/port-free counterpart to [arm]: stages the dex and launches the daemon over
-     * [AdbManager.autoShell], which mDNS-discovers and (re)connects to adbd as needed. Reuses the
-     * exact same staging + launch strings — including the shared-token auth arg — as [arm].
-     */
-    suspend fun armAuto(connectTimeoutMs: Long = 20_000): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            // Establish/verify the connection first so its sentinel failures (PAIRING_REQUIRED /
-            // ADBD_UNREACHABLE) propagate and the UI can guide the user precisely.
-            AdbManager.autoConnect(appContext, connectTimeoutMs).getOrThrow()
-            // Stage + launch the detached daemon. libadb reports the shell stream closing after the
-            // backgrounded launch as "Stream closed" — not a failure — so swallow it and verify the
-            // daemon via its socket instead.
-            runCatching {
-                AdbManager.autoShell(appContext, listOf(stageAndLaunchCommand()), connectTimeoutMs)
-                    .getOrThrow()
-            }
-            if (!awaitDaemon()) throw IOException("daemon did not bind its socket after launch")
-        }
-    }
-
-    /**
      * Poll the daemon's loopback TCP socket so a just-launched daemon has time to bind. `app_process`
      * cold start (dex load + ART init) can take several seconds on first launch, so allow ~10s.
      */
@@ -98,7 +77,7 @@ class DaemonLauncher(private val context: Context) {
 
     /**
      * The dex asset never changes at runtime, so read + base64-encode it exactly once and reuse the
-     * cached string for every [arm]/[armAuto] call. If the asset is missing this throws
+     * cached string for every [arm] call. If the asset is missing this throws
      * (FileNotFoundException/IOException) — a genuine packaging bug, deliberately surfaced as-is so
      * it is not misclassified as an adbd-unreachable failure.
      */
@@ -114,19 +93,28 @@ class DaemonLauncher(private val context: Context) {
      * shell (and thus the ADB stream) alive just long enough for the setsid-detached daemon to bind
      * its loopback TCP socket before the stream is torn down.
      */
-    private fun stageAndLaunchCommand(): String {
-        val token = DaemonToken.get(appContext)
-        return "echo $dexBase64 | base64 -d > $DEX_PATH; " +
-            "CLASSPATH=$DEX_PATH setsid app_process /system/bin " +
-            "$DAEMON_MAIN $token </dev/null >/dev/null 2>&1 & sleep 1"
-    }
+    private fun stageAndLaunchCommand(): String =
+        helperLaunchCommand(appContext.packageName, dexBase64, DaemonToken.get(appContext))
 
     companion object {
         // Must match DaemonMain.PORT in the daemon module (separate module — can't share a
         // constant, so both sides keep the literal in sync).
         const val PORT = 47837
         private const val DEX_ASSET = "hotspot-daemon.dex"
-        private const val DEX_PATH = "/data/local/tmp/hotspot-daemon.dex"
-        private const val DAEMON_MAIN = "com.stieneee.autohotspot.daemon.DaemonMain"
+        internal const val DEX_PATH = "/data/local/tmp/hotspot-daemon.dex"
+        internal const val DAEMON_MAIN = "com.stieneee.autohotspot.daemon.DaemonMain"
     }
 }
+
+/**
+ * The one shell command line that stages the helper's dex and launches it (see
+ * [DaemonLauncher.stageAndLaunchCommand] for why it must be one line). It first re-asserts the
+ * app's battery-optimisation exemption, so an exemption lost since set-up is restored by the next
+ * switch; its result and output are ignored and never stop the launch. [token] is the helper's
+ * first program argument.
+ */
+internal fun helperLaunchCommand(packageName: String, dexBase64: String, token: String): String =
+    "${backgroundAllowlistCommand(packageName)} >/dev/null 2>&1; " +
+        "echo $dexBase64 | base64 -d > ${DaemonLauncher.DEX_PATH}; " +
+        "CLASSPATH=${DaemonLauncher.DEX_PATH} setsid app_process /system/bin " +
+        "${DaemonLauncher.DAEMON_MAIN} $token </dev/null >/dev/null 2>&1 & sleep 1"

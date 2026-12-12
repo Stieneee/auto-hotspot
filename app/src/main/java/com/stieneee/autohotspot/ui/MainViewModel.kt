@@ -1,15 +1,19 @@
 package com.stieneee.autohotspot.ui
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.stieneee.autohotspot.core.ActivityEvent
 import com.stieneee.autohotspot.core.AppSettings
 import com.stieneee.autohotspot.data.ActivityLog
 import com.stieneee.autohotspot.data.DataStoreSettingsRepository
-import com.stieneee.autohotspot.privilege.ArmCoordinator
-import com.stieneee.autohotspot.privilege.ArmState
 import com.stieneee.autohotspot.privilege.PairingNotification
+import com.stieneee.autohotspot.privilege.SetupCoordinator
+import com.stieneee.autohotspot.privilege.SetupOutcome
+import com.stieneee.autohotspot.privilege.SystemDebugSwitches
+import com.stieneee.autohotspot.trigger.OffTimerWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -30,14 +34,19 @@ enum class PairingUi {
 
 data class UiState(
     val settings: AppSettings = AppSettings(),
-    val armState: ArmState? = null,
+    val setup: SetupOutcome? = null,
+    val busy: Boolean = false,
     val pairing: PairingUi = PairingUi.Idle,
     val message: String? = null,
+    /** The app is on the battery-optimisation allowlist; false shows a warning on the card. */
+    val backgroundAllowed: Boolean = true,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = DataStoreSettingsRepository(app)
-    private val coordinator = ArmCoordinator(app)
+    private val coordinator = SetupCoordinator.create(app)
+    private val switches = SystemDebugSwitches(app)
+    private var refreshing = false
 
     private val extra = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = combine(repo.settings, extra) { s, e ->
@@ -50,30 +59,55 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .map { it.reversed() }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    init { autoArm() }
+    init { refresh() }
 
     fun clearActivity() = viewModelScope.launch { ActivityLog.get(getApplication()).clear() }
 
-    /** Attempt to arm the daemon with zero user input; store the resulting [ArmState]. */
-    fun autoArm() = viewModelScope.launch {
-        val state = coordinator.ensureArmed()
-        extra.update {
-            it.copy(
-                armState = state,
-                message = messageFor(state),
-            )
+    /**
+     * Run (or re-run) set-up with the owner present and store the [SetupOutcome]. Does nothing if a
+     * refresh is already running. [SetupCoordinator.ensureReady] can take about two minutes on a bad
+     * connection, so it only ever runs from this coroutine.
+     */
+    fun refresh() {
+        // Read even while a refresh runs, so returning from Android's dialog updates the card.
+        readBackgroundAllowed()
+        if (refreshing) return
+        refreshing = true
+        extra.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val outcome = coordinator.ensureReady(ownerPresent = true)
+                extra.update {
+                    if (outcome is SetupOutcome.Ready) {
+                        // Pairing is done; only reset the UI flag (the notification shows the result).
+                        it.copy(setup = outcome, pairing = PairingUi.Idle, message = null)
+                    } else {
+                        it.copy(setup = outcome)
+                    }
+                }
+                // E.g. right after "Allow background use": a pending switch-off retry runs now.
+                if (outcome is SetupOutcome.Ready) OffTimerWorker.runPendingNow(getApplication())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A storage error must not crash the app; the card keeps its last outcome.
+                Log.w("MainViewModel", "Set-up check failed", e)
+            } finally {
+                refreshing = false
+                // Set-up may have just obtained the exemption.
+                readBackgroundAllowed()
+                extra.update { it.copy(busy = false) }
+            }
         }
     }
 
-    /** Kept for API parity with the old screen; re-running autoArm re-checks status. */
-    fun refreshDaemon() = autoArm()
+    private fun readBackgroundAllowed() {
+        val allowed = runCatching { switches.backgroundAllowed() }.getOrDefault(true)
+        extra.update { it.copy(backgroundAllowed = allowed) }
+    }
 
-    /**
-     * Re-check arm status when the app returns to the foreground. Once the notification receiver has
-     * paired + armed the daemon, [ArmCoordinator.ensureArmed] returns [ArmState.Armed] and the
-     * status card flips to Ready.
-     */
-    fun onResumed() = autoArm()
+    /** Re-check set-up when the app returns to the foreground, e.g. after pairing from the shade. */
+    fun onResumed() = refresh()
 
     /**
      * Start the notification pairing flow: post the direct-reply pairing notification and tell the
@@ -94,18 +128,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelPairing() {
         PairingNotification.cancel(getApplication())
         extra.update { it.copy(pairing = PairingUi.Idle, message = null) }
-    }
-
-    /**
-     * Human-readable detail for the message area. The [StatusSection] title already fully describes
-     * the armed / needs-wireless-debugging / needs-pairing states, so we return null for those to
-     * avoid duplicating that copy; only [ArmState.Failed] carries extra detail worth surfacing.
-     */
-    private fun messageFor(state: ArmState): String? = when (state) {
-        is ArmState.Failed -> "Arm failed: ${state.msg}"
-        is ArmState.Armed,
-        is ArmState.NeedsWirelessDebugging,
-        is ArmState.NeedsPairing -> null
     }
 
     fun setDelay(min: Int) = viewModelScope.launch { repo.update { it.copy(offDelayMinutes = min) } }
