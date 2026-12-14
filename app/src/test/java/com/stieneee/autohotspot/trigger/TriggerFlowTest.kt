@@ -7,6 +7,7 @@ import com.stieneee.autohotspot.privilege.HotspotResult
 import com.stieneee.autohotspot.privilege.HotspotSessions
 import com.stieneee.autohotspot.privilege.PrivilegedSession
 import com.stieneee.autohotspot.privilege.SessionResult
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,5 +178,60 @@ class TriggerFlowTest {
         assertEquals("Hotspot on failed — helper reported an error (1.0 s)", on)
         assertTrue(!off.contains("raw text") && !off.contains("10.0.0.2"))
         assertTrue(off.contains("helper reported an error"))
+    }
+
+    private val charger = TriggerEvent(TriggerSource.CHARGER, true)
+
+    @Test fun decidedEventIsActedOnAndSavedUnderOneLockHold() = runTest {
+        val lock = Mutex()
+        val calls = mutableListOf<String>()
+        var saved: AutoHotspotState? = null
+        val step = TriggerFlow.handleDecided(
+            load = { calls += "load:${lock.isLocked}"; AppSettings() },
+            decide = { s ->
+                calls += "decide:${lock.isLocked}:${s.state.activeTriggers}"
+                ChargerStep(charger, NextCheck.Poll(3))
+            },
+            sessions = sessions,
+            save = { calls += "save:${lock.isLocked}"; saved = it },
+            onDecided = { calls += "decided:$it" },
+            report = { _, _ -> calls += "report:${lock.isLocked}" },
+            lock = lock,
+        )
+        assertEquals(ChargerStep(charger, NextCheck.Poll(3)), step)
+        assertEquals(
+            listOf("load:true", "decide:true:[]", "decided:$charger", "save:true", "report:true"),
+            calls,
+        )
+        assertEquals(AutoHotspotState(setOf(TriggerSource.CHARGER), ownedByApp = true), saved)
+        assertEquals(listOf("status", "on"), hotspot.calls)
+        assertFalse(lock.isLocked)
+    }
+
+    @Test fun noDecidedEventOpensNoSessionAndSavesNothing() = runTest {
+        var saves = 0
+        val step = TriggerFlow.handleDecided(
+            load = { AppSettings() },
+            decide = { ChargerStep(null, NextCheck.WhenCharging) },
+            sessions = sessions,
+            save = { saves++ },
+            lock = Mutex(),
+        )
+        assertEquals(ChargerStep(null, NextCheck.WhenCharging), step)
+        assertEquals(0, saves); assertEquals(0, sessions.count)
+    }
+
+    @Test fun offTimerFiredIsDecidedUnderTheLockBeforeTheSwitchOff() = runTest {
+        val lock = Mutex()
+        val calls = mutableListOf<String>()
+        TriggerFlow.handleOffTimer(
+            load = { AppSettings(state = AutoHotspotState(emptySet(), true)) },
+            sessions = sessions,
+            save = { calls += "save" },
+            onFired = { calls += "fired:${lock.isLocked}:${hotspot.calls}" },
+            lock = lock,
+        )
+        assertEquals(listOf("fired:true:[]", "save"), calls)
+        assertEquals(listOf("off"), hotspot.calls)
     }
 }

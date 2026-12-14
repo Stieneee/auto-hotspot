@@ -96,7 +96,7 @@ class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     offTimerShouldRunNow(DataStoreSettingsRepository(ctx).current().state, store.current())
                 },
                 loopbackBlocked = { LibadbLocalAdb(ctx).loopbackBlocked() },
-                runOffTimerNow = { OffTimerWorker.schedule(ctx, delayMinutes = 0) },
+                runOffTimerNow = { OffTimer.schedule(ctx, delayMinutes = 0) },
             )
         } catch (e: CancellationException) {
             throw e
@@ -108,7 +108,19 @@ class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 PairingNotification.update(applicationContext, pairingResultText(outcome), ongoing = false)
             }
         }
+        // The safety net for a lost off-timer, whatever set-up did (the recovery run returned above).
+        restoreOffTimer()
         return Result.success()
+    }
+
+    private suspend fun restoreOffTimer() {
+        try {
+            OffTimer.restoreIfMissing(applicationContext)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("SetupWorker", "Off-timer check failed", e)
+        }
     }
 
     companion object {

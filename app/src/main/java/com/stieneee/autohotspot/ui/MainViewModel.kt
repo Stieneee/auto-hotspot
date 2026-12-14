@@ -12,7 +12,8 @@ import com.stieneee.autohotspot.privilege.PairingNotification
 import com.stieneee.autohotspot.privilege.SetupCoordinator
 import com.stieneee.autohotspot.privilege.SetupOutcome
 import com.stieneee.autohotspot.privilege.SystemDebugSwitches
-import com.stieneee.autohotspot.trigger.OffTimerWorker
+import com.stieneee.autohotspot.trigger.ChargerWatch
+import com.stieneee.autohotspot.trigger.OffTimer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -86,7 +87,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 // E.g. right after "Allow background use": a pending switch-off retry runs now.
-                if (outcome is SetupOutcome.Ready) OffTimerWorker.runPendingNow(getApplication())
+                if (outcome is SetupOutcome.Ready) OffTimer.runPendingNow(getApplication())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -131,7 +132,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setDelay(min: Int) = viewModelScope.launch { repo.update { it.copy(offDelayMinutes = min) } }
-    fun setCharger(on: Boolean) = viewModelScope.launch { repo.update { it.copy(chargerTriggerEnabled = on) } }
+    fun setCharger(on: Boolean) = viewModelScope.launch {
+        repo.update { it.copy(chargerTriggerEnabled = on) }
+        // After the write, so the check sees the new setting: on → watch, off → clear and stop.
+        ChargerWatch.arm(getApplication())
+    }
     fun toggleDevice(mac: String) = viewModelScope.launch {
         repo.update {
             val next = if (mac in it.carDeviceMacs) it.carDeviceMacs - mac else it.carDeviceMacs + mac

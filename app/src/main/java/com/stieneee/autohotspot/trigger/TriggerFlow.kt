@@ -55,26 +55,64 @@ object TriggerFlow {
         report: suspend (OnOutcome, tookMs: Long) -> Unit = { _, _ -> },
         elapsedMs: () -> Long = { 0L },
         lock: Mutex = TriggerLock.mutex,
-    ): OnOutcome = lock.withLock {
+    ): OnOutcome = lock.withLock { act(load(), event, sessions, save, report, elapsedMs) }
+
+    /**
+     * As [handleEvent], for a check that decides its event from the stored settings ([decide],
+     * e.g. the charger watch): read, decide, act and persist all happen in one hold of [lock], so
+     * the state acted on is the state read. [onDecided] (the trigger's log line) runs before the
+     * act; no event opens no session and saves nothing.
+     */
+    suspend fun handleDecided(
+        load: suspend () -> AppSettings,
+        decide: suspend (AppSettings) -> ChargerStep,
+        sessions: HotspotSessions,
+        save: suspend (AutoHotspotState) -> Unit,
+        onDecided: suspend (TriggerEvent) -> Unit = {},
+        report: suspend (OnOutcome, tookMs: Long) -> Unit = { _, _ -> },
+        elapsedMs: () -> Long = { 0L },
+        lock: Mutex = TriggerLock.mutex,
+    ): ChargerStep = lock.withLock {
         val s = load()
+        val step = decide(s)
+        val event = step.event ?: return@withLock step
+        onDecided(event)
+        act(s, event, sessions, save, report, elapsedMs)
+        step
+    }
+
+    /** The act → persist → report part of one event; the caller holds the lock. */
+    private suspend fun act(
+        s: AppSettings,
+        event: TriggerEvent,
+        sessions: HotspotSessions,
+        save: suspend (AutoHotspotState) -> Unit,
+        report: suspend (OnOutcome, tookMs: Long) -> Unit,
+        elapsedMs: () -> Long,
+    ): OnOutcome {
         val cfg = SoftApConfig(s.hotspotSsid, s.hotspotPassword, s.hotspotBand)
         val started = elapsedMs()
         val out = onEvent(s.state, event, s.offDelayMinutes, cfg, sessions)
         val took = elapsedMs() - started
         save(out.state)
         report(out, took)
-        out
+        return out
     }
 
-    /** As [handleEvent], for the off-timer. [report] also gets the settings it acted on. */
+    /**
+     * As [handleEvent], for the off-timer. [onFired] runs first under the lock (so its read of the
+     * retry record cannot interleave with another fire); [report] also gets the settings acted on.
+     */
     suspend fun handleOffTimer(
         load: suspend () -> AppSettings,
         sessions: HotspotSessions,
         save: suspend (AutoHotspotState) -> Unit,
+        onFired: suspend () -> Unit = {},
         report: suspend (AppSettings, OffOutcome, tookMs: Long) -> Unit = { _, _, _ -> },
         elapsedMs: () -> Long = { 0L },
         lock: Mutex = TriggerLock.mutex,
     ): OffOutcome = lock.withLock {
+        onFired()
         val s = load()
         val started = elapsedMs()
         val out = onOffTimer(s.state, sessions)
