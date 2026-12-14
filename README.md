@@ -17,7 +17,7 @@ It watches for two things and enables your phone's **existing** hotspot when eit
 - 🔵 **Your car's Bluetooth connects** — you sat down, the car paired, hotspot's on before you've buckled up.
 - 🔌 **You drop the phone on a wireless charger** — because that's usually the cupholder/dash mount anyway.
 
-When *both* triggers clear (you've left the car, phone's off the charger), it waits a few minutes — in case you're just grabbing groceries — and then shuts the hotspot back off.
+When *both* triggers clear (you've left the car, phone's off the charger), it waits a few minutes — in case you're just grabbing groceries — and then shuts the hotspot back off, on time to the second.
 
 Crucially, it toggles the hotspot **you already configured in Settings** — same SSID, same password your Tesla already knows. No re-typing, no duplicate network.
 
@@ -26,7 +26,7 @@ Crucially, it toggles the hotspot **you already configured in Settings** — sam
 - **Phone:** Google Pixel 7a, Android 17
 - **Car:** Tesla
 - **Result:** Get in → hotspot on → Tesla online. Get out → hotspot off. Verified end-to-end on real hardware.
-- **On-demand debugging model (below):** pairing, set-up, a reboot at home and real drives have been verified on this phone — hotspot on in 2–3 seconds at car connect, off after the delay, USB debugging off in between. A week of daily use exposed a 16-hour outage caused by Android's background network restrictions; with that fixed (see "Battery optimisation" below) the following working week ran clean: 12 car connects, 12 switch-ons, 12 switch-offs, no failures, and a reboot recovered by itself in six seconds. Still to be run: a reboot away from home, and killing the app mid-switch. Full results are in [the design doc](docs/superpowers/specs/2026-11-28-on-demand-debugging-design.md#verification-results).
+- **On-demand debugging model (below):** pairing, set-up, a reboot at home and real drives have been verified on this phone — hotspot on in 2–3 seconds at car connect, off after the delay, USB debugging off in between. A week of daily use exposed a 16-hour outage caused by Android's background network restrictions; with that fixed (see "Battery optimisation" below) the following working week ran clean: 12 car connects, 12 switch-ons, 12 switch-offs, no failures, and a reboot recovered by itself in six seconds. A reboot with Wi-Fi off was handled correctly (the app waited, then set itself up when Wi-Fi returned), and a simulated kill mid-switch was recovered within four seconds. Full results are in [the design doc](docs/superpowers/specs/2026-11-28-on-demand-debugging-design.md#verification-results).
 
 Other phones/Android versions *should* work but haven't been tested — see [Contributing](#contributing).
 
@@ -67,6 +67,7 @@ Read this before installing. The app works by borrowing the privileges of Androi
 | **Debugging service in "TCP mode" on port 5555** | From set-up until the next reboot | The only way to reach it without Wi-Fi, e.g. in the car |
 | **A helper process running as `shell`** | For the seconds of one switch, then it exits | Android only lets the shell user toggle the hotspot |
 | **Exempt from battery optimisation** | From set-up | Android otherwise blocks an idle app's connections, including to the phone itself |
+| **Exact alarms** | Whenever an off-delay is running | So the hotspot switches off when the delay ends, not minutes later |
 
 ### What you are exposed to
 
@@ -74,7 +75,7 @@ Read this before installing. The app works by borrowing the privileges of Androi
 - **You are relying on Android's debugging key check.** It is the same protection Wireless debugging has when you use it normally. A flaw in it would be exposed during those windows.
 - **The app can do anything `adb shell` can do.** It only ever runs its own helper, a permission grant, the battery-optimisation exemption and the mode switch — but the capability is broad, so only install a build you trust (ideally one you built yourself).
 - **Other apps on the phone** can reach the debugging port during a switch (the key check applies to them too). They can also occupy the app's local ports to make a switch fail; that cannot give them control of the hotspot, because the helper's password is new for every launch.
-- **The debugging key is part of the app's data.** Android's device backup and phone-to-phone transfer may include it. Excluding it is a planned hardening.
+- **The debugging key never leaves the phone in a backup.** Everything the app stores — the key, the helper's password and its set-up state — is excluded from Android's cloud backup and from phone-to-phone transfer. (That also means your trigger settings are not carried to a new phone.)
 - **Policy and compliance tools** that watch for USB debugging can see it switch on briefly at each hotspot switch. Do not use this on a phone whose work policy forbids USB debugging.
 - **This depends on behaviour Google may change.** A future Android could block on-device debugging connections, which would stop the app working.
 
@@ -100,8 +101,7 @@ Android blocks an idle app's network connections — including connections to th
 
 ## Known issues
 
-- **The wireless-charger trigger does not work yet.** Android no longer delivers charger events to an app that is not running, so only the Bluetooth trigger fires. Use the car's Bluetooth for now.
-- **The off-delay can run a few minutes long** on an idle phone, because Android defers background timers.
+- **The wireless-charger trigger is slower to switch off than Bluetooth.** Android does not tell a sleeping app when a charger is connected or removed, and this app runs no permanent background service. Instead Android wakes the app when charging starts (the hotspot came on within two seconds in testing), and while the phone sits on a wireless charger the app re-checks every three minutes. So lifting the phone off is noticed up to three minutes later, and the off-delay starts then. This has been tested with a simulated charger, not yet on a real charging pad.
 - **Android 17 shows a "16 KB page size" compatibility dialog** for debug builds. It is harmless; tap "Don't Show Again".
 
 ## Setup

@@ -428,6 +428,11 @@ Pixel 7a, Android 17. Automated: 244 unit tests pass at `7154d48`.
 | – | Helper `EXIT` | **Pass.** With the token it replies and exits; without it, it refuses and keeps running |
 | – | First switch after an overnight idle | **Failed once** on the build before `2860d20`; fixed in `2860d20` and `7154d48`. Not yet re-observed after a real overnight idle |
 | – | Late "Allow" on Android's network dialog | **Not run** |
+| 4 | App killed mid-session (simulated) | **Pass.** With USB debugging on and a "session in progress" record planted, the app switched USB debugging off within four seconds of starting and cleared the record. A kill during a real session, and the two-minute backstop job, were not exercised |
+| 6 | Reboot away from known Wi-Fi (Wi-Fi off) | **Pass on what was exercised.** The app logged that it was waiting and attempted nothing; when Wi-Fi returned it set itself up in six seconds. No car connect happened while it waited, so the trigger notification was not seen |
+| – | Wireless-charger trigger (simulated battery state) | **Pass.** Hotspot on two seconds after charging started; removal noticed at the next three-minute check; run twice with the same result |
+| – | Exact off-timer | **Pass.** A three-minute delay fired after 3 min 00 s and 2 min 59 s |
+| – | Backup exclusion | **Pass.** The installed package no longer carries the allow-backup flag |
 | – | Two triggers within a few seconds | **Not run** on the phone (covered by unit tests); the second trigger type does not fire at all, see Known issues |
 | – | A week of daily use (build `7154d48`) | **One outage.** Normal on the days the log covers, except 16 hours from a late-evening off-timer to the next afternoon in which three car connects did not switch the hotspot on and the hotspot could not be switched off. Cause and fix: "Background network restrictions" below. The first switch after an overnight idle worked (2.6 s) on the one morning the log shows |
 | – | Loopback reachable from the background with the exemption | **Pass** in forced deep idle, unplugged, as the app's uid |
@@ -486,15 +491,42 @@ This is a requirement of the design that the original did not know about:
 without the exemption only the first ten seconds after a Bluetooth event
 are usable.
 
+## Edge-case changes (2026-12-13)
+
+Made on a separate branch after the main change was merged.
+
+- **Nothing the app stores is backed up or transferred.** `allowBackup` was
+  unset, so the adb key could have been carried by Android's cloud backup or
+  a phone-to-phone transfer. All app data is now excluded from both, on
+  every supported Android version.
+- **The off-timer is an exact alarm** instead of a WorkManager delayed job.
+  Measured on the phone: a three-minute delay fired after exactly three
+  minutes, where the job had taken 3.0 to 7.4 minutes. A real boot clears
+  the trigger state, because alarms do not survive one and the hotspot
+  cannot be on after one. A safety net at app start and on the periodic
+  check re-schedules the timer if the app owns an idle hotspot and no alarm
+  is pending.
+- **The wireless-charger trigger works.** The manifest receiver for power
+  events never fired (Android has not delivered them to manifest receivers
+  since API 26). A WorkManager job constrained on "charging" now wakes the
+  app when charging starts; it reads the battery state, fires the trigger
+  if the source is wireless, and re-checks every three minutes only while
+  on a wireless charger, so that removal is noticed. On a cable it
+  re-checks every ten minutes. There is still no foreground service. The
+  read, the decision and the hotspot action happen under one hold of the
+  trigger lock.
+
 ## Known issues
 
-- **The wireless-charger trigger does not fire.** Android has not delivered
-  the charger-connected broadcast to manifest-registered receivers since
-  Android 8, so the receiver is never called. This predates this change.
-- **The off-timer can run late** on an idle phone (a three-minute delay
-  has fired after 5, 7, 15 and 25 minutes), because Android defers
-  background work. The hotspot stays on that much longer. The
-  battery-optimisation exemption may reduce this; not yet measured.
+- **The wireless-charger trigger notices removal late.** It polls every
+  three minutes while on the charger, so the off-delay starts up to three
+  minutes after the phone is lifted off. Verified with a simulated battery
+  state only; how promptly Android's charging constraint wakes the app on a
+  real pad, in particular at 100 % charge, is not yet known.
+- **Off-timer retries can still run late in deep idle.** The timer itself
+  is now exact, but Android limits how often an app's alarms may fire while
+  the phone is in deep idle, which can delay a retry after a failed
+  switch-off.
 - **A hotspot the app cannot identify may be treated as its own.** If the
   helper cannot report the hotspot's state at all and a start is confirmed
   only by seeing the hotspot on afterwards, the app takes ownership and
