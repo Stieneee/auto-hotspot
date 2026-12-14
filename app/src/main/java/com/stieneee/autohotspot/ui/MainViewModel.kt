@@ -12,6 +12,7 @@ import com.stieneee.autohotspot.privilege.PairingNotification
 import com.stieneee.autohotspot.privilege.SetupCoordinator
 import com.stieneee.autohotspot.privilege.SetupOutcome
 import com.stieneee.autohotspot.privilege.SystemDebugSwitches
+import com.stieneee.autohotspot.trigger.ChargerWatch
 import com.stieneee.autohotspot.trigger.OffTimer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
@@ -131,7 +132,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setDelay(min: Int) = viewModelScope.launch { repo.update { it.copy(offDelayMinutes = min) } }
-    fun setCharger(on: Boolean) = viewModelScope.launch { repo.update { it.copy(chargerTriggerEnabled = on) } }
+    fun setCharger(on: Boolean) = viewModelScope.launch {
+        repo.update { it.copy(chargerTriggerEnabled = on) }
+        // After the write, so the check sees the new setting: on → watch, off → clear and stop.
+        ChargerWatch.arm(getApplication())
+    }
     fun toggleDevice(mac: String) = viewModelScope.launch {
         repo.update {
             val next = if (mac in it.carDeviceMacs) it.carDeviceMacs - mac else it.carDeviceMacs + mac

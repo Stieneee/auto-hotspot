@@ -19,7 +19,7 @@ import kotlinx.coroutines.sync.withLock
  * After a reboot the per-boot set-up is gone. This receiver queues the background set-up for when a
  * known (unmetered) Wi-Fi is available and notes a real boot in the activity log. No notification.
  * A real boot also clears the trigger state and the off-timer's retry record: alarms do not survive
- * a reboot, and the hotspot is off after one.
+ * a reboot, and the hotspot is off after one. Then the charger watch runs one check.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -50,7 +50,11 @@ class BootReceiver : BroadcastReceiver() {
                 }
             } catch (e: Exception) {
                 Log.w("BootReceiver", "Could not record the boot", e)
-            } finally { pending.finish() }
+            } finally {
+                // After the trigger state is cleared, so the check sees (and re-applies) the charger.
+                ChargerWatch.arm(app)
+                pending.finish()
+            }
         }.start()
     }
 }
