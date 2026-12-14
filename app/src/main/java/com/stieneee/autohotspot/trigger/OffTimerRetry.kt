@@ -1,8 +1,11 @@
 package com.stieneee.autohotspot.trigger
 
+import com.stieneee.autohotspot.core.AppSettings
 import com.stieneee.autohotspot.core.AutoHotspotState
 import com.stieneee.autohotspot.core.PrivilegeState
 import com.stieneee.autohotspot.privilege.SessionResult
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Minutes until the next try of a failed switch-off. [retries] is how many retries this timer
@@ -46,8 +49,36 @@ fun offTimerShouldRunNow(trigger: AutoHotspotState, privilege: PrivilegeState): 
     trigger.ownedByApp && trigger.activeTriggers.isEmpty() && privilege.offRetries > 0
 
 /**
+ * The app owns the hotspot, no trigger is active, and yet no off-timer alarm is pending: the
+ * timer was lost (an upgrade from the WorkManager timer, a force-stop, a refused exact alarm, a
+ * race), and without a safety net nothing would ever switch the hotspot off.
+ */
+fun offTimerMissing(trigger: AutoHotspotState, alarmPending: Boolean): Boolean =
+    trigger.ownedByApp && trigger.activeTriggers.isEmpty() && !alarmPending
+
+/**
+ * The safety net: under [lock] (so it cannot see a trigger's half-done change), schedules a
+ * missing off-timer with the normal off-delay, not at once, since the owner may have just left
+ * the car. Returns whether it scheduled one.
+ */
+internal suspend fun restoreOffTimerIfMissing(
+    load: suspend () -> AppSettings,
+    alarmPending: () -> Boolean,
+    schedule: (delayMinutes: Int) -> Unit,
+    lock: Mutex = TriggerLock.mutex,
+): Boolean = lock.withLock {
+    val s = load()
+    if (!offTimerMissing(s.state, alarmPending())) return@withLock false
+    schedule(s.offDelayMinutes)
+    true
+}
+
+/**
  * What the off-timer does after one firing: log, persist the retry record and schedule the retry
- * ([schedule] takes minutes), or reset the record after a switch-off (or nothing to do).
+ * ([schedule] takes minutes), or reset the record after a switch-off (or nothing to do) and
+ * cancel any other pending off-timer ([cancelOthers]): with the hotspot off or a trigger active it
+ * has nothing to do, and would only write a stray "Off-timer fired" (one the safety net restored
+ * while this fire waited for the lock, say).
  */
 internal suspend fun reportOffTimer(
     wasOwned: Boolean,
@@ -59,6 +90,7 @@ internal suspend fun reportOffTimer(
     schedule: (delayMinutes: Int) -> Unit,
     logTimer: (String) -> Unit,
     logHotspot: (String) -> Unit,
+    cancelOthers: () -> Unit = {},
 ) {
     if (out.retry) {
         val current = record()
@@ -70,6 +102,7 @@ internal suspend fun reportOffTimer(
         schedule(offRetryDelayMinutes(current.offRetries, offDelayMinutes))
     } else {
         persist(OffTimerLog::reset)
+        cancelOthers()
         if (wasOwned && !out.state.ownedByApp) logHotspot("Hotspot turned off ($took)")
     }
 }

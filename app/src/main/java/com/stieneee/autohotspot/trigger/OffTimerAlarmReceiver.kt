@@ -8,7 +8,7 @@ import com.stieneee.autohotspot.data.DataStoreSettingsRepository
 import com.stieneee.autohotspot.privilege.PrivilegedSession
 import kotlinx.coroutines.runBlocking
 
-/** The off-timer's alarm (or an immediate run, see [OffTimer.schedule]). */
+/** The off-timer's alarm, due later or at once; see [OffTimer]. */
 class OffTimerAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext

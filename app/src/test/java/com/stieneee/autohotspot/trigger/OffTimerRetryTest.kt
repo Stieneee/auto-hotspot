@@ -7,6 +7,8 @@ import com.stieneee.autohotspot.privilege.HotspotProtocol
 import com.stieneee.autohotspot.privilege.HotspotResult
 import com.stieneee.autohotspot.privilege.PrivilegedSession
 import com.stieneee.autohotspot.privilege.SessionResult
+import com.stieneee.autohotspot.core.AppSettings
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -134,6 +136,29 @@ class OffTimerRetryTest {
         assertNull(r.record.lastOffFailure)
     }
 
+    private suspend fun cancelsAfter(out: OffOutcome): List<String> {
+        val calls = mutableListOf<String>()
+        reportOffTimer(
+            wasOwned = true, out = out, offDelayMinutes = 5, took = "1.0 s",
+            record = { PrivilegeState() },
+            persist = { calls += "persist" },
+            schedule = { calls += "schedule:$it" },
+            logTimer = {}, logHotspot = {},
+            cancelOthers = { calls += "cancel" },
+        )
+        return calls
+    }
+
+    @Test fun aCompletedRunCancelsAnyOtherPendingTimer() = runTest {
+        // E.g. one the safety net restored while this alarm's receiver waited for the lock: once
+        // the hotspot is off (or a trigger is active) it could only write a stray "Off-timer fired".
+        assertEquals(listOf("persist", "cancel"), cancelsAfter(OffOutcome(AutoHotspotState(), retry = false)))
+    }
+
+    @Test fun aFailedRunCancelsNothingAndSchedulesItsRetry() = runTest {
+        assertEquals(listOf("persist", "schedule:5"), cancelsAfter(failedOff))
+    }
+
     private val retrying = PrivilegeState(offRetries = 1, lastOffFailure = "blocked by battery optimisation")
 
     @Test fun anOwnedIdleHotspotWithAPendingRetryRunsNow() =
@@ -145,5 +170,42 @@ class OffTimerRetryTest {
     @Test fun nothingRunsNowWhenNotOwnedOrATriggerIsActive() {
         assertFalse(offTimerShouldRunNow(AutoHotspotState(emptySet(), ownedByApp = false), retrying))
         assertFalse(offTimerShouldRunNow(AutoHotspotState(setOf(TriggerSource.BLUETOOTH), ownedByApp = true), retrying))
+    }
+
+    private val ownedIdle = AutoHotspotState(emptySet(), ownedByApp = true)
+
+    @Test fun anOwnedIdleHotspotWithNoAlarmIsMissingItsTimer() =
+        assertTrue(offTimerMissing(ownedIdle, alarmPending = false))
+
+    @Test fun aPendingAlarmIsNotMissing() =
+        assertFalse(offTimerMissing(ownedIdle, alarmPending = true))
+
+    @Test fun anActiveTriggerNeedsNoTimer() =
+        assertFalse(offTimerMissing(AutoHotspotState(setOf(TriggerSource.CHARGER), ownedByApp = true), alarmPending = false))
+
+    @Test fun aHotspotTheAppDoesNotOwnNeedsNoTimer() =
+        assertFalse(offTimerMissing(AutoHotspotState(emptySet(), ownedByApp = false), alarmPending = false))
+
+    @Test fun aMissingTimerIsRestoredWithTheOffDelayUnderTheLock() = runTest {
+        val lock = Mutex()
+        val scheduled = mutableListOf<String>()
+        restoreOffTimerIfMissing(
+            load = { AppSettings(offDelayMinutes = 7, state = ownedIdle) },
+            alarmPending = { false },
+            schedule = { scheduled += "$it:${lock.isLocked}" },
+            lock = lock,
+        )
+        assertEquals(listOf("7:true"), scheduled)
+    }
+
+    @Test fun aPendingTimerIsLeftAlone() = runTest {
+        val scheduled = mutableListOf<Int>()
+        restoreOffTimerIfMissing(
+            load = { AppSettings(offDelayMinutes = 7, state = ownedIdle) },
+            alarmPending = { true },
+            schedule = { scheduled += it },
+            lock = Mutex(),
+        )
+        assertTrue(scheduled.isEmpty())
     }
 }

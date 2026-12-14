@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import com.stieneee.autohotspot.privilege.PrivilegedSession
 import com.stieneee.autohotspot.privilege.SetupCoordinator
 import com.stieneee.autohotspot.trigger.ChargerWatch
+import com.stieneee.autohotspot.trigger.OffTimer
 import com.stieneee.autohotspot.trigger.SetupScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +33,14 @@ class App : Application() {
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("App", "Crash recovery failed", e)
+            }
+            try {
+                // A lost off-timer (upgrade, force-stop) would leave an owned hotspot on for good.
+                OffTimer.restoreIfMissing(this@App)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("App", "Off-timer check failed", e)
             }
         }
     }

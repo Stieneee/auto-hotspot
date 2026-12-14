@@ -11,6 +11,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.stieneee.autohotspot.core.AppSettings
 import com.stieneee.autohotspot.core.TriggerEvent
 import com.stieneee.autohotspot.core.TriggerSource
 import com.stieneee.autohotspot.core.isWirelessCharge
@@ -106,36 +107,60 @@ object ChargerWatch {
     }
 }
 
+/**
+ * One charger check, as pure control flow. [decideAndDispatch] reads the stored settings, runs
+ * the given decide and dispatches its event, all in one hold of the trigger lock, and returns the
+ * step. The power source is read inside that hold too. The decided next check takes effect only
+ * once the dispatch returned normally; any failure, before or after deciding, looks again in
+ * [ChargerWatchPolicy.WIRELESS_POLL_MINUTES], so a charger-off that did not land is retried soon.
+ * A stopped worker schedules nothing: whatever stopped it (a REPLACE from elsewhere, or the system,
+ * which runs the same work again) owns the schedule now.
+ */
+internal suspend fun runChargerCheck(
+    decideAndDispatch: suspend (decide: suspend (AppSettings) -> ChargerStep) -> ChargerStep,
+    readPower: () -> Power,
+    isStopped: () -> Boolean,
+    schedule: (NextCheck) -> Unit,
+    warn: (Exception) -> Unit = {},
+) {
+    val next = try {
+        decideAndDispatch { s ->
+            ChargerWatchPolicy.step(
+                enabled = s.chargerTriggerEnabled,
+                chargerActive = TriggerSource.CHARGER in s.state.activeTriggers,
+                power = readPower(),
+            )
+        }.next
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        warn(e)
+        NextCheck.Poll(ChargerWatchPolicy.WIRELESS_POLL_MINUTES)
+    }
+    if (isStopped()) return
+    // Last: this REPLACEs (or cancels) the running worker's own unique work, which cancels it.
+    schedule(next)
+}
+
 /** One look at the power source: dispatch a charger event if it changed, then schedule the next look. */
 class ChargerWatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext
-        // If the look itself fails, look again soon rather than stop watching.
-        var next: NextCheck = NextCheck.Poll(ChargerWatchPolicy.WIRELESS_POLL_MINUTES)
-        try {
-            val repo = DataStoreSettingsRepository(app)
-            val settings = repo.current()
-            val step = ChargerWatchPolicy.step(
-                enabled = settings.chargerTriggerEnabled,
-                chargerActive = TriggerSource.CHARGER in settings.state.activeTriggers,
-                power = readPower(app),
-            )
-            next = step.next
-            step.event?.let { event ->
-                // A REPLACE from elsewhere (the settings switch, boot) cancels this worker; the
-                // trigger's decide → act → persist must still finish, or the stored state would
-                // not match what the session did.
+        runChargerCheck(
+            decideAndDispatch = { decide ->
+                // Non-cancellable: a REPLACE from elsewhere (the settings switch, boot, app start)
+                // stops this worker, but a trigger's decide -> act -> persist must finish, or the
+                // stored state would not match what the session did.
                 withContext(NonCancellable) {
-                    TriggerDispatcher(app, repo, PrivilegedSession.create(app)).onEvent(event)
+                    TriggerDispatcher(app, DataStoreSettingsRepository(app), PrivilegedSession.create(app))
+                        .onDecidedEvent(decide)
                 }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w("ChargerWatch", "Charger check failed", e)
-        }
-        // Last: this REPLACEs (or cancels) this worker's own unique work, which cancels it.
-        ChargerWatch.schedule(app, next)
+            },
+            readPower = { readPower(app) },
+            isStopped = { isStopped },
+            schedule = { ChargerWatch.schedule(app, it) },
+            warn = { Log.w("ChargerWatch", "Charger check failed", it) },
+        )
         return Result.success()
     }
 

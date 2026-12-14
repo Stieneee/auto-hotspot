@@ -38,6 +38,21 @@ class TriggerDispatcher(
         )
     }
 
+    /**
+     * A check that decides its own event from the stored settings ([decide]), under one hold of
+     * the trigger lock; see [TriggerFlow.handleDecided]. Returns the step decided.
+     */
+    suspend fun onDecidedEvent(decide: suspend (AppSettings) -> ChargerStep): ChargerStep =
+        TriggerFlow.handleDecided(
+            load = { repo.current() },
+            decide = decide,
+            sessions = sessions,
+            save = ::persist,
+            onDecided = { ActivityLog.log(context, ActivityEventType.TRIGGER, triggerText(it)) },
+            report = { out, tookMs -> report(out, formatDuration(tookMs)) },
+            elapsedMs = SystemClock::elapsedRealtime,
+        )
+
     private suspend fun report(out: OnOutcome, took: String) {
         when (val session = out.session) {
             null -> {}
@@ -85,13 +100,15 @@ class TriggerDispatcher(
      * changes ([OffTimerLog]), so a long outage cannot push the history out of the log.
      */
     suspend fun onOffTimerFired() {
-        if (OffTimerLog.logsFired(retryRecord())) {
-            ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer fired")
-        }
         TriggerFlow.handleOffTimer(
             load = { repo.current() },
             sessions = sessions,
             save = ::persist,
+            onFired = {
+                if (OffTimerLog.logsFired(retryRecord())) {
+                    ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer fired")
+                }
+            },
             report = { settings, out, tookMs ->
                 reportOffTimer(
                     wasOwned = settings.state.ownedByApp,
@@ -103,6 +120,7 @@ class TriggerDispatcher(
                     schedule = { OffTimer.schedule(context, it) },
                     logTimer = { ActivityLog.log(context, ActivityEventType.TIMER, it) },
                     logHotspot = { ActivityLog.log(context, ActivityEventType.HOTSPOT, it) },
+                    cancelOthers = { OffTimer.cancel(context) },
                 )
             },
             elapsedMs = SystemClock::elapsedRealtime,
