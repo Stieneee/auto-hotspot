@@ -15,7 +15,7 @@ import com.stieneee.autohotspot.privilege.SessionResult
 import kotlinx.coroutines.CancellationException
 
 /**
- * Android side of trigger handling: logging, notifications and WorkManager. The read → decide →
+ * Android side of trigger handling: logging, notifications and the off-timer. The read → decide →
  * act → persist sequence is [TriggerFlow.handleEvent], serialised process-wide by [TriggerLock].
  */
 class TriggerDispatcher(
@@ -66,12 +66,12 @@ class TriggerDispatcher(
         for (a in out.actions) when (a) {
             is HotspotAction.StartOffTimer -> {
                 ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer started (${a.delayMinutes} min)")
-                OffTimerWorker.schedule(context, a.delayMinutes)
+                OffTimer.schedule(context, a.delayMinutes)
                 updateRetries(OffTimerLog::reset)
             }
             is HotspotAction.CancelOffTimer -> {
                 ActivityLog.log(context, ActivityEventType.TIMER, "Off-timer cancelled")
-                OffTimerWorker.cancel(context)
+                OffTimer.cancel(context)
                 updateRetries(OffTimerLog::reset)
             }
             // The turn-on already happened inside the session; reduce() never emits TurnOff here.
@@ -100,7 +100,7 @@ class TriggerDispatcher(
                     took = formatDuration(tookMs),
                     record = ::retryRecord,
                     persist = ::updateRetries,
-                    schedule = { OffTimerWorker.schedule(context, it) },
+                    schedule = { OffTimer.schedule(context, it) },
                     logTimer = { ActivityLog.log(context, ActivityEventType.TIMER, it) },
                     logHotspot = { ActivityLog.log(context, ActivityEventType.HOTSPOT, it) },
                 )

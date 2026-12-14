@@ -103,7 +103,7 @@ class OffTimerRetryTest {
     private val failedOff = OffOutcome(AutoHotspotState(emptySet(), true), retry = true, session = blocked)
 
     @Test fun retryRecordIsPersistedBeforeTheRetryIsScheduled() = runTest {
-        // Scheduling REPLACEs this worker's own unique work, which cancels it: nothing after it may run.
+        // A retry may fire (or the process die) right after scheduling: the record must already be saved.
         val r = Recorder()
         r.report(wasOwned = true, out = failedOff)
         assertEquals(

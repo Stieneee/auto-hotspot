@@ -65,8 +65,8 @@ internal suspend fun reportOffTimer(
         val reason = offFailureReason(out.session)
         if (OffTimerLog.logsFailure(current, reason)) logTimer(offFailedLine(out.session, took))
         persist { OffTimerLog.afterFailure(it, reason) }
-        // Last: the retry REPLACEs this worker's own unique work, which cancels the running
-        // worker, so anything after it may never run.
+        // Last: the record is persisted before the retry exists, so a retry that fires (or a
+        // process that dies) right after scheduling never sees a stale record.
         schedule(offRetryDelayMinutes(current.offRetries, offDelayMinutes))
     } else {
         persist(OffTimerLog::reset)

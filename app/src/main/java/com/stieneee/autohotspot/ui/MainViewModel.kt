@@ -12,7 +12,7 @@ import com.stieneee.autohotspot.privilege.PairingNotification
 import com.stieneee.autohotspot.privilege.SetupCoordinator
 import com.stieneee.autohotspot.privilege.SetupOutcome
 import com.stieneee.autohotspot.privilege.SystemDebugSwitches
-import com.stieneee.autohotspot.trigger.OffTimerWorker
+import com.stieneee.autohotspot.trigger.OffTimer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -86,7 +86,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 // E.g. right after "Allow background use": a pending switch-off retry runs now.
-                if (outcome is SetupOutcome.Ready) OffTimerWorker.runPendingNow(getApplication())
+                if (outcome is SetupOutcome.Ready) OffTimer.runPendingNow(getApplication())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -96,7 +96,7 @@ class SetupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     offTimerShouldRunNow(DataStoreSettingsRepository(ctx).current().state, store.current())
                 },
                 loopbackBlocked = { LibadbLocalAdb(ctx).loopbackBlocked() },
-                runOffTimerNow = { OffTimerWorker.schedule(ctx, delayMinutes = 0) },
+                runOffTimerNow = { OffTimer.schedule(ctx, delayMinutes = 0) },
             )
         } catch (e: CancellationException) {
             throw e
