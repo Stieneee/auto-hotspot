@@ -413,7 +413,7 @@ and out of the first day of real use; they refine the sections above.
 
 ## Verification results
 
-Pixel 7a, Android 17. Automated: 244 unit tests pass at `7154d48`.
+Pixel 7a, Android 17. Automated: 244 unit tests pass at `8dac687`.
 
 | # | Check | Result |
 |---|---|---|
@@ -426,7 +426,7 @@ Pixel 7a, Android 17. Automated: 244 unit tests pass at `7154d48`.
 | 6 | Reboot away from known Wi-Fi | **Not run** |
 | 7 | Real drive: on at connect, off after the delay | **Pass**, five switches out of six. The sixth is the overnight-idle case below |
 | – | Helper `EXIT` | **Pass.** With the token it replies and exits; without it, it refuses and keeps running |
-| – | First switch after an overnight idle | **Failed once** on the build before `2860d20`; fixed in `2860d20` and `7154d48`. Not yet re-observed after a real overnight idle |
+| – | First switch after an overnight idle | **Failed once** on the build before `91d52bf`; fixed in `91d52bf` and `8dac687`. Not yet re-observed after a real overnight idle |
 | – | Late "Allow" on Android's network dialog | **Not run** |
 | 4 | App killed mid-session (simulated) | **Pass.** With USB debugging on and a "session in progress" record planted, the app switched USB debugging off within four seconds of starting and cleared the record. A kill during a real session, and the two-minute backstop job, were not exercised |
 | 6 | Reboot away from known Wi-Fi (Wi-Fi off) | **Pass on what was exercised.** The app logged that it was waiting and attempted nothing; when Wi-Fi returned it set itself up in six seconds. No car connect happened while it waited, so the trigger notification was not seen |
@@ -434,9 +434,9 @@ Pixel 7a, Android 17. Automated: 244 unit tests pass at `7154d48`.
 | – | Exact off-timer | **Pass.** A three-minute delay fired after 3 min 00 s and 2 min 59 s |
 | – | Backup exclusion | **Pass.** The installed package no longer carries the allow-backup flag |
 | – | Two triggers within a few seconds | **Not run** on the phone (covered by unit tests); the second trigger type does not fire at all, see Known issues |
-| – | A week of daily use (build `7154d48`) | **One outage.** Normal on the days the log covers, except 16 hours from a late-evening off-timer to the next afternoon in which three car connects did not switch the hotspot on and the hotspot could not be switched off. Cause and fix: "Background network restrictions" below. The first switch after an overnight idle worked (2.6 s) on the one morning the log shows |
+| – | A week of daily use (build `8dac687`) | **One outage.** Normal on the days the log covers, except 16 hours from a late-evening off-timer to the next afternoon in which three car connects did not switch the hotspot on and the hotspot could not be switched off. Cause and fix: "Background network restrictions" below. The first switch after an overnight idle worked (2.6 s) on the one morning the log shows |
 | – | Loopback reachable from the background with the exemption | **Pass** in forced deep idle, unplugged, as the app's uid |
-| – | A working week with the fixed build (`5029aa3`, exemption in place) | **Pass.** 12 car connects over five days: 12 switch-ons (2.9–5.4 s), 12 switch-offs, no failures of any kind, no blocked or missed-port lines. The first switch of every morning worked. The off-timer fired 3.0–5.3 minutes after a three-minute delay, once 7.4 |
+| – | A working week with the fixed build (`8fb75c3`, exemption in place) | **Pass.** 12 car connects over five days: 12 switch-ons (2.9–5.4 s), 12 switch-offs, no failures of any kind, no blocked or missed-port lines. The first switch of every morning worked. The off-timer fired 3.0–5.3 minutes after a three-minute delay, once 7.4 |
 | 5b | Reboot on home Wi-Fi, unattended cycle | **Pass.** After a reboot the app logged the restart, started set-up one second later and finished in six seconds; Wireless debugging, which Android resets to off at boot, was off again afterwards |
 
 Also observed on the phone: the paired key is accepted on the plain TCP
