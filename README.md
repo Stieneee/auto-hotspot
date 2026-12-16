@@ -139,3 +139,15 @@ Open an issue with what worked (or didn't) on your setup, or send a PR.
 ## License
 
 [MIT](LICENSE) — do whatever you want with it. Save money, have fun.
+
+### Third-party libraries
+
+The MIT licence covers this project's own code. The built app also contains:
+
+| Library | Used for | Licence |
+|---|---|---|
+| [libadb-android](https://github.com/MuntashirAkon/libadb-android) | Talking to the phone's debugging service | Apache-2.0 (dual-licensed with GPL-3.0-or-later) |
+| [spake2-android](https://github.com/MuntashirAkon/spake2-java) | Wireless debugging pairing | LGPL-3.0 |
+| [Conscrypt](https://github.com/google/conscrypt) | Encrypted connection | Apache-2.0 |
+| [Bouncy Castle](https://www.bouncycastle.org/) | Creating the app's certificate | Bouncy Castle Licence (MIT-style) |
+| AndroidX, Jetpack Compose, Kotlin, Okio | App framework | Apache-2.0 |
